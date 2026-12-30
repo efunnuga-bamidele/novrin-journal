@@ -129,6 +129,8 @@ public struct Shelf: Codable, Equatable, Sendable {
     public var things = [Thing("Sleep", .number, unit: "hours"), Thing("Sport", .number, unit: "minutes"), Thing("Weather", .words)]
     public var questions: [String] = []
     public var settings = Settings()
+    /// When the diary was opened last, to the day; and whether the trash waits for the next opening.
+    public var opened: Int?, waits: Bool?
     public init() {}
     mutating func tidy() {
         if journals.isEmpty { journals = [Journal("Journal")] }

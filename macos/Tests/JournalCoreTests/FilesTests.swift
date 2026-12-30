@@ -189,6 +189,49 @@ func picture(_ w: Int = 300, _ h: Int = 200, _ type: UTType = .jpeg, turned: Int
             #expect(try FileManager.default.contentsOfDirectory(atPath: p.url.path).isEmpty)
         }
     }
+    /// Every step of writing an export fails once, as on a full disk: an older export stays as it was, and nobody is told that a new one is written.
+    @Test func aDiskThatRefusesAnExport() throws {
+        for f in [Export.Form.pdf, .text] {
+            let (j, photo) = job(f), old = Data("the older one".utf8)
+            let all = Counter(), whole = Disk(), first = Place()
+            whole.before = { _ in _ = all.next() }
+            _ = try Export.write(j, to: first.url.appendingPathComponent("x"), photo: photo, pictures: reader(), disk: whole)
+            let steps = all.next() - 1
+            #expect(steps > 6)
+            // The first ones, the last ones, and some between
+            for k in Set(Array(1...3) + Array((steps - 4)...steps) + (1...4).map { max(1, steps * $0 / 5) }).sorted() {
+                let p = Place(), u = p.url.appendingPathComponent("x"), d = Disk(), n = Counter()
+                try old.write(to: u)
+                var isIn = false
+                d.goesOn = true
+                d.before = { s in if s == "flush folder" { isIn = true }; if n.next() == k { throw Trouble.unreadable("full") } }
+                #expect(throws: Trouble.self, "\(f) \(k)") { _ = try Export.write(j, to: u, photo: photo, pictures: reader(), disk: d) }
+                #expect(try isIn || Data(contentsOf: u) == old, "\(f) \(k)")
+            }
+        }
+    }
+    /// What a crash leaves of a copy that is not encrypted can be seen, and says what it is.
+    @Test func anUnfinishedExportCanBeSeen() throws {
+        for f in Export.Form.allCases {
+            let p = Place(), (j, photo) = job(f)
+            var seen: [String] = []
+            _ = try Export.write(j, to: p.url.appendingPathComponent("x"), photo: { i in seen += try FileManager.default.contentsOfDirectory(atPath: p.url.path); return try photo(i) }, pictures: reader(), stop: { seen += (try? FileManager.default.contentsOfDirectory(atPath: p.url.path)) ?? []; return false })
+            #expect(!seen.isEmpty && seen.allSatisfy { $0.hasPrefix("Unfinished export ") }, "\(f) \(seen)")
+        }
+    }
+    /// The diary locks while the photos of the last entry are read.
+    @Test func aStopInTheLastEntryLeavesNothing() throws {
+        for f in [Export.Form.pdf, .markdown] {
+            var (j, _) = job(f)
+            let p = Place(), n = Counter()
+            // The last entry is the one with two photos
+            j.entries.removeAll { $0.photos.count != 2 }
+            #expect(j.entries.count == 1)
+            var isOff = false
+            #expect(throws: Trouble.self) { _ = try Export.write(j, to: p.url.appendingPathComponent("x"), photo: { _ in if n.next() == 2 { isOff = true }; throw Trouble.notOpen }, pictures: reader(), stop: { isOff }) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: p.url.path).isEmpty)
+        }
+    }
     @Test func fileNames() {
         var e = entry("../a\u{0}\n" + String(repeating: "é", count: 300))
         #expect(!Export.fileName(e).contains("/") && Export.fileName(e).utf8.count <= 200 && Export.fileName(e).hasPrefix("2026-05-03 10.00 "))

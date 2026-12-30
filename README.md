@@ -24,7 +24,7 @@ Without the password or the recovery key **nobody** can open the journal, also n
 - **Somebody at your open Mac** before the journal locks.
 - **A weak password.** Guessing is slow, not impossible. The app can suggest a good one.
 - **The photos and files you brought in.** The journal holds copies. The originals still lie where they were, unprotected.
-- **What you export, copy or print.**
+- **What you export, copy or print.** macOS can keep a printed page on the disk for a while, also the recovery key. If the Mac stops in the middle of an export, a file called “Unfinished export” may be left beside the chosen place. It is not encrypted; delete it.
 - **Screenshots, for certain.** The window asks macOS to keep it out of screenshots and screen sharing. Newer programs can ignore that, and a camera always can.
 - **Losing the disk.** Make a safe copy and keep it somewhere else.
 
@@ -37,7 +37,7 @@ Somebody who has the files, but not the password, can see that it is a Novrin jo
 - Each entry is a file of its own. A change is written to a new file first, checked, and then put in place.
 - Up to five earlier states of each entry are kept, encrypted.
 - Every changed or damaged byte is noticed. A damaged file, or one from a newer version, is set aside or left alone, never overwritten. One damaged entry does not cost the others.
-- Deleted entries stay in the trash for 30 days.
+- Deleted entries stay in the trash for 30 days. After a long time away, they go one opening later.
 - If saving fails, your text stays on the screen, and the app says so and tries again.
 - When you bring a safe copy back, the journal that was there is kept beside it, still encrypted, as `Diary before …`.
 

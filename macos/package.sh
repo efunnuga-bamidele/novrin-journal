@@ -10,7 +10,7 @@ app="dist/$NAME.app"
 # The compiler leaves the folders of this computer in the program, and with them the user's name
 strip -S "$app/Contents/MacOS/$EXECUTABLE"
 if LC_ALL=C grep -raqiF -e "$HOME" -e "$(id -un)" "$app"; then echo "A path or user name of this computer is still in the app." >&2; exit 1; fi
-# The helper that reads files; why it is a program of its own is in Reader.swift
+# The helper that reads files; why it is a program of its own is in Helper.swift
 mkdir -p "$app/Contents/Helpers"
 cp "$app/Contents/MacOS/$EXECUTABLE" "$app/Contents/Helpers/NovrinJournalReader"
 codesign --force --sign - --options runtime --identifier "$BUNDLE_ID.reader" "$app/Contents/Helpers/NovrinJournalReader"

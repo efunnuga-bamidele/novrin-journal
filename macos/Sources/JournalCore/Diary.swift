@@ -266,7 +266,7 @@ public final class Diary: @unchecked Sendable {
         let there = Set((try? Self.ids(photoFolder, ".njp")) ?? []), named = Set(all.flatMap(\.files))
         let gone = named.subtracting(there).count
         if gone > 0 { notes.append(.photosMissing(gone)) }
-        guard isWhole, copying == 0, Self.names(asideFolder).isEmpty else { return }
+        guard isWhole, copying == 0, Self.names(asideFolder).allSatisfy({ $0.hasPrefix("list ") }) else { return }
         for id in there.subtracting(named).subtracting(held) { try? disk.remove(photo(id)) }
         let entries = Set(all.map(\.id))
         for n in Self.names(olderFolder) where n.hasSuffix(".nje") && !entries.contains(String(n.prefix(32))) { try? disk.remove(olderFolder.appendingPathComponent(n)) }
@@ -442,7 +442,11 @@ public final class Diary: @unchecked Sendable {
         var l = Listing(keys: o.keys.revision, entries: strange.merging(known.mapValues(\.revision)) { $1 })
         for id in gone { l.entries[id] = nil }
         l.lost = lost.isEmpty ? nil : lost.sorted()
-        if let old = readList(o), old == l { return }
+        if let old = readList(o) { if old == l { return } } else if let d = try Disk.read(listFile, count: Sealed.extra)?.0 {
+            // From a newer version: left alone. Damaged: kept
+            do { _ = try Sealed.head(d) } catch Trouble.newer { return } catch {}
+            try setAside(listFile, as: "list", ".nje")
+        }
         try disk.write(try Sealed.make(try JSONEncoder().encode(l), .list, id: Sealed.none, revision: 1, diary: o.keys.id, key: o.key), to: listFile)
     }
 

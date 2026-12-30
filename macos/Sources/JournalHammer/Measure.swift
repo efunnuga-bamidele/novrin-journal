@@ -14,7 +14,7 @@ func measure(_ u: URL, _ entries: Int, _ photos: Int) throws {
     let words = "river garden soup lamp winter bread letter train music window harbour quiet morning robin chair wind book tea walk snow".split(separator: " ")
     let d = Diary(home: u.appendingPathComponent("home")), o = try d.create(password: word), j = o.shelf.journals[0].id, day = Day(2026, 5, 3)!
     let box = Box()
-    try time("fill with \(photos) photos") {
+    time("fill with \(photos) photos") {
         DispatchQueue.concurrentPerform(iterations: photos) { n in
             var b = Data(count: 300_000)
             b.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
@@ -24,7 +24,7 @@ func measure(_ u: URL, _ entries: Int, _ photos: Int) throws {
     func made(_ n: Int) -> Entry {
         var e = Entry(journal: j, day: day.adding(-n / 2), minute: n % 1440, now: 1_798_500_000)
         e.title = "Day \(n)"
-        e.writing = Writing((0..<200).map { String(words[($0 &* 7 &+ n &* 13 &+ $0 &* n) % words.count]) }.joined(separator: " ") + (n % 1000 == 7 ? " lighthouse" : ""))
+        e.writing = Writing((0..<200).map { String(words[($0 &* 7 &+ n &* 13 &+ $0 &* n) % words.count]) }.joined(separator: " ") + (n < entries && n % 1000 == 7 ? " lighthouse" : ""))
         e.mood = Mood(rawValue: n % 5 + 1)
         if n < photos { e.photos = [Photo(id: box.all[n], width: 1200, height: 800)] }
         return e

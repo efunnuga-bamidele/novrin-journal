@@ -19,7 +19,7 @@ It does **not** protect against:
 - **A weak or known password.** Guessing is slow, not impossible.
 - **An old password together with old files.** Changing the password does not change the key inside. Whoever had the files *and* the old password can read what was in those files, and also later files that they get with the old key file. (A new key for everything comes later, section 10.)
 - **Originals.** Photos and texts that were brought in still lie where they were. The app says so and never deletes them.
-- **What was exported, copied or printed.**
+- **What was exported, copied or printed**, also the recovery key: macOS can keep a printed page on the disk for a while.
 - **Putting back the whole folder as it was earlier.** An old but complete diary is a right diary.
 - **Loss.** Whoever can write to the disk can delete it. Safe copies help.
 
@@ -145,7 +145,7 @@ Order: shelf, entries, photos, list. The list also has `"photos"`, the ids of al
 
 ### 2.7 Versions
 
-Every kind of file starts with its magic and version. A reader refuses a version it does not know, leaves the file untouched and says so. Any change of what is stored gets a new number.
+Every kind of file starts with its magic and version. A reader refuses a version it does not know and leaves the file untouched; it says so, except for the list, which is only a witness. Every later version of the key file must also end with the SHA-256 of everything before, because that is looked at first. Any change of what is stored gets a new number.
 
 ## 3. Secrets
 
@@ -164,9 +164,11 @@ Each step is finished on the disk (`F_FULLFSYNC`) before the next.
 
 **A photo** is written whole, read back and opened before any entry names it.
 
+**The trash** is emptied on opening, of what lay there for 30 days. When the diary was not opened for more than 25 days, that waits until the opening after: the clock of the Mac may be wrong, and this cannot be undone.
+
 **Deleting for ever:** first the list is written without the entry, then the entry, its earlier states and its photos are removed. Stopped in between, the entry is still in the trash.
 
-**The list** is written on opening, locking and deleting for ever. It is only a witness: a missing or damaged list costs nothing but the ability to notice missing or old files.
+**The list** is written on opening, locking and deleting for ever. It is only a witness: a missing or damaged list costs nothing but the ability to notice missing or old files. A damaged one goes to `aside`.
 
 **When it saves:** one second after the last key, and at least every five seconds while somebody types without a pause.
 
@@ -210,7 +212,7 @@ A photo taken out of an entry stays 30 days with the entry before it is removed.
 
 ## 7. In and out
 
-- **Export** of this entry, of the entries in the list, or of everything, as PDF, Markdown with photos, or plain text. A warning comes first: the copy is not encrypted. It is written under a hidden name at the chosen place and renamed when whole.
+- **Export** of this entry, of the entries in the list, or of everything, as PDF, Markdown with photos, or plain text. A warning comes first: the copy is not encrypted. It is written beside the chosen place as `Unfinished export …`, read back where that can be checked, and renamed when whole. The name can be seen on purpose: after a crash or a power cut the plain copy that is left must not lie there hidden.
 - **Import** of Markdown and text files: one entry each. The day comes from the head of the file (`date:`), from a name that begins with `YYYY-MM-DD`, or from the file. Pictures that a Markdown file names are taken only from the same folder or below.
 - **Import from Day One**: see section 8.
 - An import first reads and shows what it found. Nothing that is there is changed: everything comes in as new entries in a journal of its own.
@@ -226,7 +228,9 @@ No source describes officially how photo files are named. So nothing is assumed:
 
 20,000 entries were the aim; 100,000 are allowed. An entry has up to 1,000,000 UTF-16 units and 200 photos. A photo file has up to 200 MB and 200 megapixels. A text file for import has up to 10 MB, a JSON file up to 300 MB, one import up to 20,000 files.
 
-MEASURED
+Measured with the debug build on an M1 Max, with 20,000 entries of about 1,200 letters and 10,000 photos of 300 KB, while other work ran: opening 2.0 s, of which 0.8 s are the slow key; first search 46 ms, the next ones 20 ms; saving an entry 6 ms; a safe copy of everything, read back, 17 s; 133 MB of memory at most. `JournalHammer <folder> measure 20000 10000` does it again. In the window a search took about 0.1 s and turning a page 0.08 s.
+
+Longer text than one entry can hold is refused on the page at once, because it could never be saved.
 
 ## 10. Later
 

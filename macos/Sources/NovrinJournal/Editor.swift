@@ -138,7 +138,10 @@ final class PageView: QuietTextView {
         onChange(writing)
     }
     private var touched: NSRange?
+    var onFull: () -> Void = {}
     override func shouldChangeText(in r: NSRange, replacementString s: String?) -> Bool {
+        // More than one entry can hold would never be saved
+        if let s, (string as NSString).length - r.length + (s as NSString).length > Limits.text, (s as NSString).length > r.length { NSSound.beep(); onFull(); return false }
         let ok = super.shouldChangeText(in: r, replacementString: s)
         if ok { let n = NSRange(location: r.location, length: s.map { ($0 as NSString).length } ?? r.length); touched = touched.map { NSUnionRange($0, n) } ?? n }
         return ok
@@ -283,6 +286,7 @@ struct PageEditor: NSViewRepresentable {
         let s = PageScroll(), v = PageView.make()
         (s.documentView, s.drawsBackground, s.hasVerticalScroller, s.borderType, s.autohidesScrollers) = (v, false, true, .noBorder, true)
         model.pageView = v
+        v.onFull = { [weak model] in model?.say("That does not fit. One entry holds up to \(Limits.text.formatted()) letters.") }
         let k = c.coordinator
         v.onChange = { [weak model, weak k] w in
             guard let model, let k, let id = k.id else { return }

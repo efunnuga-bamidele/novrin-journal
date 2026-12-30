@@ -15,6 +15,8 @@ public func apart<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async
 public final class Disk: @unchecked Sendable {
     /// Called before each step. After it has thrown once, nothing more is done.
     public var before: ((String) throws -> Void)?
+    /// For the tests: a full disk and not a crash. The steps after the one that failed are tried.
+    var goesOn = false
     private var isDead = false
     private let turn = NSLock()
     public init() {}
@@ -22,7 +24,7 @@ public final class Disk: @unchecked Sendable {
     private func step(_ name: String) throws {
         try turn.withLock {
             if isDead { throw Trouble.stopped }
-            do { try before?(name) } catch { isDead = true; throw error }
+            do { try before?(name) } catch { isDead = !goesOn; throw error }
         }
     }
     static func fault(_ what: String, _ code: Int32 = errno) -> Trouble { .unreadable("\(what): \(String(cString: strerror(code))).") }
@@ -75,9 +77,12 @@ public final class Disk: @unchecked Sendable {
         _ = fsync(f)
     }
 
-    /// A file under a hidden name in the same folder, which becomes `url` in one step or never.
-    public func write(to url: URL, _ parts: (_ put: (Data) throws -> Void) throws -> Void, check: (URL) throws -> Void) throws {
-        let new = url.deletingLastPathComponent().appendingPathComponent(".new-\(UUID().uuidString)")
+    /// Of a copy that is not encrypted. It can be seen, so that after a crash nobody has plain words lying somewhere without knowing.
+    static func unfinished() -> String { "Unfinished export \(UUID().uuidString.prefix(8))" }
+
+    /// A file under another name in the same folder, which becomes `url` in one step or never. The name is hidden if `under` gives none.
+    public func write(to url: URL, under name: String? = nil, _ parts: (_ put: (Data) throws -> Void) throws -> Void, check: (URL) throws -> Void) throws {
+        let new = url.deletingLastPathComponent().appendingPathComponent(name ?? ".new-\(UUID().uuidString)")
         try step("begin")
         let f = open(new.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard f >= 0 else { throw Self.fault("“\(url.lastPathComponent)” cannot be written") }
@@ -106,8 +111,9 @@ public final class Disk: @unchecked Sendable {
             throw error
         }
     }
-    public func write(_ d: Data, to url: URL) throws {
-        try write(to: url, { try $0(d) }) { new in guard try Self.read(new, most: d.count) == d else { throw Trouble.unreadable("The disk gave back something else than was written.") } }
+    /// `isPlain`: a copy that is not encrypted.
+    public func write(_ d: Data, to url: URL, isPlain: Bool = false) throws {
+        try write(to: url, under: isPlain ? Self.unfinished() : nil, { try $0(d) }) { new in guard try Self.read(new, most: d.count) == d else { throw Trouble.unreadable("The disk gave back something else than was written.") } }
     }
     private static func write(_ d: Data, to f: Int32) throws {
         try d.withUnsafeBytes { b in

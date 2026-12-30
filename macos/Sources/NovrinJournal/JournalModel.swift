@@ -221,9 +221,13 @@ final class Hays: @unchecked Sendable {
     }
     func lock() {
         locks += 1
-        // It may hold a password that was typed
-        if !isOpen { question = nil }
-        guard isOpen || busy != nil else { return }
+        if !isOpen {
+            // It may hold a password that was typed
+            question = nil
+            // What is just opening closes by itself when it is ready. Waiting for it here would stop the window
+            if busy != nil { session.set(); session = Flag(); onLock() }
+            return
+        }
         let what = busy
         var lost = 0
         if isOpen {
@@ -428,10 +432,11 @@ final class Hays: @unchecked Sendable {
             // The shelf first: an entry may be in a journal that only the new one names
             if isShelfPending {
                 let s = shelf
-                isShelfPending = false
                 let r: Result<Void, any Error> = await withCheckedContinuation { go in line.async { go.resume(returning: Result { try d.save(s) }) } }
                 if mine.isOn { return false }
-                if case .failure(let e) = r { isShelfPending = true; return failed(e) }
+                if case .failure(let e) = r { return failed(e) }
+                // Only now: whoever locks or quits meanwhile must see that it is not on the disk yet
+                if shelf == s { isShelfPending = false }
                 continue
             }
             let all = pending.compactMap { id in entry(id).map { ($0, states[id] ?? 0) } }
@@ -532,7 +537,11 @@ final class Hays: @unchecked Sendable {
     }
     /// After opening: what lay in the trash for 30 days goes.
     private func cleanUp() {
-        let limit = time - Limits.trashDays * 86_400, old = entries.filter { ($0.deleted ?? .max) < limit }.map(\.id)
+        // After a long time away the trash waits until the next opening. The clock of the Mac may be wrong, and this cannot be undone
+        let now = time, last = shelf.opened, wait = last.map { now - $0 > 25 * 86_400 } == true && shelf.waits != true
+        if last == nil || wait || shelf.waits != nil || abs(now - last!) > 86_400 { edit { $0.opened = now; $0.waits = wait ? true : nil } }
+        if wait { return }
+        let limit = now - Limits.trashDays * 86_400, old = entries.filter { ($0.deleted ?? .max) < limit }.map(\.id)
         let photos = entries.filter { e in !old.contains(e.id) && e.removed.contains { $0.time < limit } }
         guard !old.isEmpty || !photos.isEmpty else { return }
         Task {
@@ -542,7 +551,7 @@ final class Hays: @unchecked Sendable {
                 guard var e = entry(p.id) else { continue }
                 files += e.removed.filter { $0.time < limit }.map(\.photo.id)
                 e.removed.removeAll { $0.time < limit }
-                if current?.id == e.id { let r = e.removed; write { $0.removed = r }; take() } else { put(e) }
+                if current?.id == e.id { write { $0.removed.removeAll { $0.time < limit } }; take() } else { put(e) }
             }
             // The files only when no entry on the disk names them any more
             if await save() { diary.removePhotos(files) }
@@ -576,9 +585,8 @@ final class Hays: @unchecked Sendable {
 
     enum Incoming: Sendable { case file(URL), bytes(Data) }
     func add(_ all: [Incoming]) async {
-        guard isOpen, let id = current?.id, !all.isEmpty else { return }
-        let mine = session, d = diary, p = pictures, keeps = settings.keepsOriginals
-        // The entry is there from now on, also when somebody turns the page
+        guard isOpen, let page = current, !all.isEmpty else { return }
+        let id = page.id, mine = session, d = diary, p = pictures, keeps = settings.keepsOriginals
         arriving += all.count
         var done = 0
         for one in all {
@@ -602,8 +610,9 @@ final class Hays: @unchecked Sendable {
                 }
                 if mine.isOn { return }
                 if current?.id == id { write { $0.photos.append(photo) } } else if entry(id) != nil { change(id) { $0.photos.append(photo) } } else {
-                    // It was a new page that somebody left: the photo makes it an entry
-                    var e = Entry(journal: shelf.journals[0].id, day: today, minute: Import.wall(world.now(), world.zone()).1, now: time)
+                    // It was a new page that somebody left: the first photo makes it an entry, the others find it
+                    var e = Entry(journal: shelf.journals.contains { $0.id == page.journal } ? page.journal : shelf.journals[0].id, day: page.day, minute: page.minute, now: time)
+                    e.id = id
                     e.photos = [photo]
                     put(e); changed(); soon()
                 }
@@ -709,7 +718,7 @@ final class Hays: @unchecked Sendable {
         let d = diary, g = leaving, mine = session
         g.enter()
         do {
-            try await apart { defer { g.leave() }; let b = try d.readPhoto(p.id, whole ? .original : .photo); if mine.isOn { throw Trouble.stopped }; try Disk().write(b, to: u) }
+            try await apart { defer { g.leave() }; let b = try d.readPhoto(p.id, whole ? .original : .photo); if mine.isOn { throw Trouble.stopped }; try Disk().write(b, to: u, isPlain: true) }
             if !mine.isOn { say("Saved. That copy is not protected.") }
         } catch { if !mine.isOn { messages.append(Message(text: "The photo was not saved. \(error.localizedDescription)")) } }
     }

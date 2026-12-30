@@ -21,18 +21,20 @@ public enum Export {
     }
 
     /// Gives back where it lies and how many photos could not be read.
-    public static func write(_ job: Job, to target: URL, photo: (ID) throws -> Data, pictures: Pictures, stop: @escaping () -> Bool = { false }, progress: (Double) -> Void = { _ in }) throws -> (URL, missing: Int) {
+    public static func write(_ job: Job, to target: URL, photo: (ID) throws -> Data, pictures: Pictures, disk: Disk = Disk(), stop: @escaping () -> Bool = { false }, progress: (Double) -> Void = { _ in }) throws -> (URL, missing: Int) {
         var missing = 0
         let all = Double(max(1, job.entries.count))
+        // Also after the last entry: a photo that is missing because the diary locked must not count as unreadable
         func tick(_ n: Int) throws { if stop() { throw Trouble.stopped }; if n % 10 == 0 { progress(Double(n) / all) } }
         switch job.form {
         case .text:
-            try Disk().write(to: target, { put in
+            try disk.write(to: target, under: Disk.unfinished(), { put in
                 for (n, e) in job.entries.enumerated() { try tick(n); try put(Data(((n > 0 ? "\n\n" : "") + plain(e, job)).utf8)) }
+                try tick(job.entries.count)
             }, check: { _ in })
             return (target, 0)
         case .markdown:
-            let work = target.deletingLastPathComponent().appendingPathComponent(".new-\(UUID().uuidString)"), disk = Disk()
+            let work = target.deletingLastPathComponent().appendingPathComponent(Disk.unfinished())
             do {
                 try disk.folder(work)
                 var used = Set<String>(), hasPhotos = false
@@ -53,6 +55,7 @@ public enum Export {
                         try Data(markdown(e, job, named).utf8).write(to: work.appendingPathComponent(name + ".md"), options: .withoutOverwriting)
                     }
                 }
+                try tick(job.entries.count)
                 // Never over a folder that is there
                 for k in 1...10_000 {
                     let u = k == 1 ? target : target.deletingLastPathComponent().appendingPathComponent("\(target.lastPathComponent) \(k)")
@@ -62,13 +65,19 @@ public enum Export {
                 throw Trouble.exists
             } catch { try? FileManager.default.removeItem(at: work); throw error }
         case .pdf:
-            let work = target.deletingLastPathComponent().appendingPathComponent(".new-\(UUID().uuidString)")
-            do {
-                guard FileManager.default.createFile(atPath: work.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw Disk.fault("The PDF cannot be written") }
-                missing = try PDFMaker(work).make(job, photo, pictures, tick)
-                guard rename(work.path, target.path) == 0 else { throw Disk.fault("The PDF cannot be written") }
-                return (target, missing)
-            } catch { unlink(work.path); throw error }
+            var pages = 0
+            try disk.write(to: target, under: Disk.unfinished(), { put in
+                try withoutActuallyEscaping(put) { put in
+                    let to = PDFTarget(put)
+                    defer { to.end() }
+                    (missing, pages) = try PDFMaker(to).make(job, photo, pictures, tick)
+                    if let e = to.trouble { throw e }
+                }
+            }, check: { u in
+                // Opened again before it may take the place of an older one
+                guard let d = CGPDFDocument(u as CFURL), d.numberOfPages == pages else { throw Trouble.unreadable("The PDF cannot be written.") }
+            })
+            return (target, missing)
         }
     }
 
@@ -109,21 +118,37 @@ public enum Export {
     }
 }
 
+/// Takes the bytes of a PDF. The system says nothing when a file of its own cannot be written, for example on a full disk.
+private final class PDFTarget {
+    private var put: ((Data) throws -> Void)?
+    private(set) var trouble: (any Error)?
+    init(_ put: @escaping (Data) throws -> Void) { self.put = put }
+    fileprivate func take(_ p: UnsafeRawPointer, _ n: Int) -> Int {
+        guard trouble == nil, let put else { return 0 }
+        do { try put(Data(bytes: p, count: n)); return n } catch { trouble = error; return 0 }
+    }
+    /// The system may keep the consumer a little longer.
+    func end() { put = nil }
+    var consumer: CGDataConsumer? {
+        var calls = CGDataConsumerCallbacks(putBytes: { me, p, n in Unmanaged<PDFTarget>.fromOpaque(me!).takeUnretainedValue().take(p, n) }, releaseConsumer: { Unmanaged<PDFTarget>.fromOpaque($0!).release() })
+        return CGDataConsumer(info: Unmanaged.passRetained(self).toOpaque(), cbks: &calls)
+    }
+}
 /// A5-like calm pages on A4 or Letter, one entry after the other.
 private final class PDFMaker {
     private let c: CGContext, page: CGRect, left = 72.0, top = 64.0
-    private var y = 0.0, isOn = false
+    private var y = 0.0, isOn = false, pages = 0
     private var width: Double { page.width - 2 * left }
 
-    init(_ u: URL) throws {
+    init(_ to: PDFTarget) throws {
         let isLetter = Locale.current.measurementSystem == .us
         page = CGRect(x: 0, y: 0, width: isLetter ? 612 : 595, height: isLetter ? 792 : 842)
         var box = page
         // The title of the file says nothing; the system would put nothing else in
-        guard let c = CGContext(u as CFURL, mediaBox: &box, [kCGPDFContextCreator: "Novrin Journal"] as CFDictionary) else { throw Trouble.unreadable("The PDF cannot be written.") }
+        guard let to = to.consumer, let c = CGContext(consumer: to, mediaBox: &box, [kCGPDFContextCreator: "Novrin Journal"] as CFDictionary) else { throw Trouble.unreadable("The PDF cannot be written.") }
         self.c = c
     }
-    private func newPage() { if isOn { c.endPDFPage() }; c.beginPDFPage(nil); isOn = true; y = page.height - top }
+    private func newPage() { if isOn { c.endPDFPage() }; c.beginPDFPage(nil); isOn = true; pages += 1; y = page.height - top }
     private func font(_ size: Double, _ s: Writing.Style = [], serif: Bool = true) -> NSFont {
         var d = NSFont.systemFont(ofSize: size, weight: s.contains(.bold) ? .bold : .regular).fontDescriptor
         if serif { d = d.withDesign(.serif) ?? d }
@@ -153,7 +178,7 @@ private final class PDFMaker {
         p.lineSpacing = spacing
         return NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: NSColor(white: grey, alpha: 1), .paragraphStyle: p])
     }
-    func make(_ j: Export.Job, _ photo: (ID) throws -> Data, _ pictures: Pictures, _ tick: (Int) throws -> Void) throws -> Int {
+    func make(_ j: Export.Job, _ photo: (ID) throws -> Data, _ pictures: Pictures, _ tick: (Int) throws -> Void) throws -> (missing: Int, pages: Int) {
         var missing = 0
         newPage()
         for (n, e) in j.entries.enumerated() {
@@ -193,6 +218,7 @@ private final class PDFMaker {
         }
         c.endPDFPage()
         c.closePDF()
-        return missing
+        try tick(j.entries.count)
+        return (missing, pages)
     }
 }

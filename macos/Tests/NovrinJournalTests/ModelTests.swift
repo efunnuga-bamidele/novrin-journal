@@ -38,6 +38,7 @@ final class Clock: @unchecked Sendable {
     private var d = Date(timeIntervalSince1970: 1_798_500_000)
     var now: Date { get { turn.withLock { d } } set { turn.withLock { d = newValue } } }
 }
+private final class Counter: @unchecked Sendable { private var n = 0; private let turn = NSLock(); func next() -> Int { turn.withLock { n += 1; return n } } }
 @MainActor private func wait(_ s: Double = 30, _ check: () -> Bool) async -> Bool {
     let end = Date.now + s
     while Date.now < end { if check() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
@@ -193,6 +194,11 @@ extension JournalModel {
         m.delete(one)
         m.lock()
         b.watch.now += 31 * 86_400
+        // The clock may be wrong: after a long time away nothing goes at once
+        await m.open(.password(right))
+        await m.save()
+        #expect(m.entries.map(\.id) == [one])
+        m.lock()
         await m.open(.password(right))
         #expect(await wait { m.entries.isEmpty })
         #expect(await wait { (try? b.disk().entries.isEmpty) == true })
@@ -214,7 +220,13 @@ extension JournalModel {
         #expect(m.current?.photos.count == 2 && m.current?.removed.isEmpty == true)
         m.takeOut(first.id)
         m.lock()
-        b.watch.now += 31 * 86_400
+        // Opened now and then
+        b.watch.now += 16 * 86_400
+        await m.open(.password(right))
+        await m.save()
+        #expect(m.diary.hasPhoto(first.id))
+        m.lock()
+        b.watch.now += 16 * 86_400
         await m.open(.password(right))
         #expect(await wait { !m.diary.hasPhoto(first.id) })
         #expect(m.entry(id)?.photos.count == 1 && m.entry(id)?.removed.isEmpty == true)
@@ -231,6 +243,57 @@ extension JournalModel {
         m.show(id)
         await adding
         #expect(m.entry(id)?.photos.isEmpty == true && m.entries.filter { $0.photos.count == 1 }.count == 1)
+    }
+    /// An empty page of another day, left while its photos are still being read.
+    @Test func severalPhotosForAPageThatWasLeft() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let id = m.put("Other"), day = m.today.adding(-40)
+        m.edit { $0.journals.append(.init("Second")) }
+        m.journal = m.shelf.journals[1].id
+        m.new(day: day)
+        let page = try #require(m.current), p = (0..<3).map { JournalModel.Incoming.bytes(b.picture($0)) }
+        #expect(page.day == day && page.journal == m.shelf.journals[1].id)
+        async let adding: Void = m.add(p)
+        #expect(await wait { m.arriving == 3 })
+        m.show(id)
+        await adding
+        #expect(m.entries.count == 2 && m.entry(page.id)?.photos.count == 3 && m.entry(page.id)?.day == day && m.entry(page.id)?.journal == page.journal)
+    }
+    /// A change of the settings is on its way to the disk, and fails, just when somebody locks.
+    @Test func settingsThatFailWhileLocking() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        await m.save()
+        let isIn = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0), n = Counter()
+        m.diary.disk.before = { _ in if n.next() == 1 { isIn.signal(); go.wait() }; throw Trouble.unreadable("full") }
+        m.edit { $0.journals.append(.init("Second")) }
+        async let saving = m.save()
+        #expect(await wait { isIn.wait(timeout: .now()) == .success })
+        Thread { Thread.sleep(forTimeInterval: 0.2); go.signal() }.start()
+        #expect(!m.saveNow())
+        m.lock()
+        _ = await saving
+        #expect(m.messages.contains { $0.text.contains("settings could not be saved") })
+    }
+    /// Locking while the diary opens does not hold up the window, and the diary is shut afterwards.
+    @Test func lockingWhileItOpens() async throws {
+        let b = Bench(), first = await b.opened()
+        defer { b.end() }
+        first.lock()
+        let slow = JournalModel(diary: Diary(home: b.home, rounds: 10_000, now: b.world.now), world: b.world), isIn = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0)
+        // Opening writes the second shelf again, and stands still there
+        try FileManager.default.removeItem(at: slow.diary.folder.appendingPathComponent("shelf-2.nje"))
+        slow.diary.disk.before = { _ in isIn.signal(); go.wait(); go.signal() }
+        async let opening: Void = slow.open(.password(right))
+        #expect(await wait { isIn.wait(timeout: .now()) == .success })
+        slow.lock()
+        // Only reached when lock() did not wait
+        #expect(!slow.isOpen && slow.busy != nil)
+        go.signal()
+        await opening
+        #expect(!slow.isOpen && slow.busy == nil && !slow.diary.isOpen)
+        guard case .locked = slow.phase else { Issue.record("\(slow.phase)"); return }
     }
     @Test func anEarlierStateComesBack() async throws {
         let b = Bench(), m = await b.opened()
@@ -341,6 +404,23 @@ extension JournalModel {
         #expect(v.writing == w)
         v.colours(.red, .blue)
         #expect(v.writing == w)
+    }
+    /// More than one entry can hold is refused on the page. Else it could never be saved, and would be lost at the next locking.
+    @Test func tooMuchText() {
+        let (v, w) = page("abc")
+        var full = 0
+        v.onFull = { full += 1 }
+        v.setSelectedRange(NSRange(location: 3, length: 0))
+        v.insertText(String(repeating: "x", count: Limits.text), replacementRange: v.selectedRange())
+        #expect(full == 1 && v.string == "abc")
+        v.insertText(String(repeating: "x", count: Limits.text - 3), replacementRange: v.selectedRange())
+        #expect(full == 1 && w().length == Limits.text)
+        v.insertText("y", replacementRange: v.selectedRange())
+        #expect(full == 2 && w().length == Limits.text)
+        // Changing and taking away still work
+        v.setSelectedRange(NSRange(location: 0, length: 3))
+        v.insertText("z", replacementRange: v.selectedRange())
+        #expect(full == 2 && w().length == Limits.text - 2)
     }
     @Test func typingAndLists() {
         let (v, w) = page("")

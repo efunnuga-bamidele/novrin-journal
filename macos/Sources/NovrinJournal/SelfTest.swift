@@ -315,6 +315,8 @@ import SwiftUI
         await type(one, into: "Password", w)
         await press("Open", w)
         await expect("the right one does, at the same page", { m.isOpen && m.current?.writing.text == "Zanzibar at night" && page(w)?.string == "Zanzibar at night" })
+        // Work that has just ended counts as somebody being there; the first tick sees that
+        m.tick()
         m.tick(.now + .seconds(m.settings.lockAfter * 60 + 1))
         await expect("it locks when nobody is there", { !m.isOpen })
         await press("Use the Recovery Key", w)
