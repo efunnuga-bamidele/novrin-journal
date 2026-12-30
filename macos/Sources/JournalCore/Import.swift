@@ -55,7 +55,8 @@ public enum Import {
         return r
     }
 
-    static func clock(_ d: Date, _ z: TimeZone) -> (Day, Int) {
+    /// Day and minute on the wall there.
+    public static func wall(_ d: Date, _ z: TimeZone) -> (Day, Int) {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = z
         let p = c.dateComponents([.hour, .minute], from: d)
@@ -68,7 +69,7 @@ public enum Import {
     }
 
     static func markdown(_ text: String, file: URL, made: Date, journal: ID, zone: TimeZone, now: Int) throws -> Found {
-        var (day, min) = clock(made, zone), body = text.replacingOccurrences(of: "\r\n", with: "\n")
+        var (day, min) = wall(made, zone), body = text.replacingOccurrences(of: "\r\n", with: "\n")
         let name = file.deletingPathExtension().lastPathComponent, isPlain = file.pathExtension.lowercased() == "txt"
         var title = name
         if let d = Day(text: String(name.prefix(10))) {
@@ -172,7 +173,7 @@ public enum Import {
         for i in x.entries {
             if stop() { throw Trouble.stopped }
             guard let made = time(i.creationDate), (i.text ?? "").utf16.count <= Limits.text else { bad += 1; continue }
-            let (day, min) = clock(made, i.timeZone.flatMap { TimeZone(identifier: $0) } ?? TimeZone(identifier: "UTC")!)
+            let (day, min) = wall(made, i.timeZone.flatMap { TimeZone(identifier: $0) } ?? TimeZone(identifier: "UTC")!)
             var e = Entry(journal: journal, day: day, minute: min, now: now)
             func whole(_ d: Date) -> Int { Int(Swift.min(4e9, Swift.max(0, d.timeIntervalSince1970))) }
             (e.created, e.changed) = (whole(made), time(i.modifiedDate).map(whole) ?? whole(made))

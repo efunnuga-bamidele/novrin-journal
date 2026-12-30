@@ -382,6 +382,16 @@ public final class Diary: @unchecked Sendable {
             if base.isEmpty { held = [] }
         }
     }
+    /// Such an entry of another diary, kept encrypted among the files that were set aside.
+    public func setAside(sealed d: Data) throws {
+        try turn.withLock {
+            let id = try Sealed.head(d).id
+            try disk.folder(asideFolder)
+            try disk.write(d, to: free(id, ".nje", in: asideFolder))
+            base[id] = nil
+            if base.isEmpty { held = [] }
+        }
+    }
     /// What is in such an entry. Nil when it belongs to another diary.
     public func unsealed(_ d: Data) -> Entry? {
         turn.withLock { opened.flatMap { o in (try? Sealed.head(d)).flatMap { h in try? Self.entry(d, h.id, o, JSONDecoder()).0 } } }

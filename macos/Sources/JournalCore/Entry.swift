@@ -15,7 +15,10 @@ public struct Photo: Codable, Hashable, Sendable, Identifiable {
     public var id: ID, width: Int, height: Int, caption = "", hasOriginal = false
     public init(id: ID, width: Int, height: Int, hasOriginal: Bool = false) { (self.id, self.width, self.height, self.hasOriginal) = (id, width, height, hasOriginal) }
 }
-public struct RemovedPhoto: Codable, Hashable, Sendable { public var photo: Photo, time: Int }
+public struct RemovedPhoto: Codable, Hashable, Sendable {
+    public var photo: Photo, time: Int
+    public init(photo: Photo, time: Int) { (self.photo, self.time) = (photo, time) }
+}
 
 public enum Mood: Int, Codable, CaseIterable, Sendable {
     case veryLow = 1, low, between, good, veryGood

@@ -1,0 +1,413 @@
+import AppKit
+import Testing
+@testable import JournalCore
+@testable import NovrinJournal
+
+private let right = "a lamp in the harbour 9", other = "quiet otters read maps 4"
+
+/// The app's side of the promises, with a folder, a clock and a clipboard of its own.
+@MainActor final class Bench {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("novrin-journal-model-\(UUID().uuidString)", isDirectory: true)
+    var home: URL { url.appendingPathComponent("home", isDirectory: true) }
+    let watch = Clock()
+    lazy var world = World(now: { [watch] in watch.now }, zone: { TimeZone(identifier: "UTC")! }, rounds: 10_000, reader: Bench.reader)
+    nonisolated static let reader: URL = {
+        // The hammer of the core's tests opens pictures too
+        var u = Bundle(for: Clock.self).bundleURL
+        while u.path.count > 1, !FileManager.default.fileExists(atPath: u.appendingPathComponent("JournalHammer").path) { u.deleteLastPathComponent() }
+        return u.appendingPathComponent("JournalHammer")
+    }()
+    init() { try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    func model() -> JournalModel { JournalModel(diary: Diary(home: home, rounds: 10_000, now: world.now), world: world) }
+    func opened() async -> JournalModel { let m = model(); await m.create(right); m.laterKey(); return m }
+    /// What somebody else finds who opens a copy of the folder.
+    func disk(_ password: String = right) throws -> Diary.Opened {
+        let u = url.appendingPathComponent("reader-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: home, to: u)
+        defer { try? FileManager.default.removeItem(at: u) }
+        let d = Diary(home: u, rounds: 10_000, now: world.now)
+        defer { d.lock() }
+        return try d.open(.password(password))
+    }
+    func freeze(_ m: JournalModel, _ on: Bool) { for u in [m.diary.folder, m.diary.entryFolder] { try! FileManager.default.setAttributes([.posixPermissions: on ? 0o500 : 0o700], ofItemAtPath: u.path) } }
+    func picture(_ n: Int = 0) -> Data { Demo.picture(n, 300, 200) }
+    func end() { try? FileManager.default.removeItem(at: url) }
+}
+final class Clock: @unchecked Sendable {
+    private let turn = NSLock()
+    private var d = Date(timeIntervalSince1970: 1_798_500_000)
+    var now: Date { get { turn.withLock { d } } set { turn.withLock { d = newValue } } }
+}
+@MainActor private func wait(_ s: Double = 30, _ check: () -> Bool) async -> Bool {
+    let end = Date.now + s
+    while Date.now < end { if check() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
+    return check()
+}
+extension JournalModel {
+    /// A new entry, written like on the page.
+    func put(_ title: String, _ words: String = "") -> ID { new(); write { $0.title = title; $0.writing = Writing(words) }; return current!.id }
+}
+
+@MainActor @Suite struct ModelTests {
+    @Test func anEmptyPageIsNoEntry() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        #expect(m.current != nil && m.isNew && m.entries.isEmpty)
+        m.new(); m.show(nil)
+        await m.save()
+        #expect(m.entries.isEmpty)
+        #expect(try b.disk().entries.isEmpty)
+    }
+    @Test func whatIsTypedSavesItself() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        m.write { $0.writing = Writing("The river was high") }
+        #expect(!m.isSaved)
+        #expect(await wait { m.isSaved })
+        #expect(try b.disk().entries.map(\.writing.text) == ["The river was high"] && m.entries.count == 1)
+    }
+    @Test func turningThePageLosesNothing() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let one = m.put("One", "first"), two = m.put("Two")
+        m.show(one)
+        m.write { $0.writing = Writing("first and more") }
+        m.halfTag = "river, sea"
+        m.show(two)
+        #expect(m.entry(one)?.writing.text == "first and more" && m.entry(one)?.tags == ["river", "sea"] && m.entry(two)?.tags == [])
+        // A field that is one key behind still writes to its own entry
+        m.write(one) { $0.title = "One!" }
+        #expect(m.entry(one)?.title == "One!" && m.current?.title == "Two")
+        m.section = .calendar
+        #expect(m.current == nil)
+        #expect(await m.save())
+        #expect(try Set(b.disk().entries.map(\.title)) == ["One!", "Two"])
+    }
+    @Test func lockingSavesAndLeavesNothingBehind() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        var closed = 0
+        m.onLock = { closed += 1 }
+        // Letters that are still being composed are handed over when the page turns
+        m.onTurn = { [weak m] in if m?.current?.title == "Kept" { m?.write { $0.writing = Writing("composed") } } }
+        let id = m.put("Kept")
+        m.write { $0.tags = ["sea"] }
+        (m.query, m.question, m.tag) = ("kept", .forever([id]), "sea")
+        m.lock()
+        #expect(m.phase == .locked(hasRecovery: false) && closed == 1 && !m.diary.isOpen)
+        #expect(m.entries.isEmpty && m.shown.isEmpty && m.tags.isEmpty && m.current == nil && m.question == nil && m.query == "" && m.tag == nil && m.messages.isEmpty && m.unsaved.isEmpty)
+        #expect(m.shelf.questions.isEmpty)
+        #expect(try b.disk().entries.map(\.writing.text) == ["composed"])
+        m.write { $0.title = "x" }; m.edit { $0.questions = ["x"] }
+        #expect(m.current == nil && m.shelf.questions.isEmpty)
+        await m.open(.password(other))
+        #expect(!m.isOpen && m.openProblem != nil)
+        await m.open(.password(right))
+        // Shortly after, the same page again
+        #expect(m.isOpen && m.openProblem == nil && m.current?.id == id)
+        m.lock()
+    }
+    @Test func locksWhenNobodyIsThere() async {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        m.edit { $0.settings.lockAfter = 2 }
+        m.used()
+        m.tick(.now + .seconds(110)); #expect(m.isOpen)
+        m.tick(.now + .seconds(125)); #expect(!m.isOpen)
+    }
+    @Test func photosOnTheirWayHoldTheLockOnlyWhileTheyMove() async {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        m.pretend(arriving: 3)
+        m.tick(.now + .seconds(400)); #expect(m.isOpen)
+        m.tick(.now + .seconds(800)); #expect(!m.isOpen)
+        #expect(m.messages.contains { $0.text.contains("photos") })
+    }
+    @Test func aFailedSaveIsToldAndTriedAgain() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.freeze(m, false); m.lock(); b.end() }
+        let id = m.put("Before")
+        #expect(await m.save())
+        b.freeze(m, true)
+        m.write { $0.title = "After" }
+        #expect(await !m.save())
+        #expect(m.saveProblem != nil && m.current?.title == "After" && !m.isSaved)
+        b.freeze(m, false)
+        #expect(await wait { m.isSaved && m.saveProblem == nil })
+        #expect(try b.disk().entries.map(\.title) == ["After"] && m.entry(id)?.title == "After")
+    }
+    @Test func lockingWithAFullDiskKeepsTheWords() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { b.freeze(m, false); m.lock(); b.end() }
+        let id = m.put("Before")
+        await m.save()
+        b.freeze(m, true)
+        m.write { $0.title = "Under way" }
+        m.lock()
+        #expect(!m.isOpen && m.unsaved.count == 1 && m.saveProblem != nil)
+        // Encrypted, also in the memory
+        #expect(m.unsaved[id]!.range(of: Data("Under way".utf8)) == nil)
+        await m.create(other, replacing: true)
+        #expect(!m.isOpen && m.openProblem != nil)
+        b.freeze(m, false)
+        m.tick(.now + .seconds(11))
+        #expect(m.unsaved.isEmpty && m.saveProblem == nil)
+        #expect(try b.disk().entries.map(\.title) == ["Under way"])
+        // And when it is opened before that
+        await m.open(.password(right))
+        m.show(id); b.freeze(m, true)
+        m.write { $0.title = "Again" }
+        m.lock(); b.freeze(m, false)
+        await m.open(.password(right))
+        #expect(m.entry(id)?.title == "Again" && m.unsaved.isEmpty)
+        #expect(await m.save())
+        #expect(try b.disk().entries.map(\.title) == ["Again"])
+    }
+    @Test func searchFindsEverything() async {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        _ = m.put("Harbour", "Blue chairs and wind"); _ = m.put("Garden", "Tulips")
+        m.write { $0.tags = ["spring"]; $0.isFavourite = true }
+        await m.save()
+        for (q, t) in [("chairs", "Harbour"), ("SPRING tul", "Garden"), ("harbour wind", "Harbour")] { m.query = q; #expect(await wait { m.shown.map(\.title) == [t] }, "\(q)") }
+        m.query = "nothing like it"; #expect(await wait { m.shown.isEmpty })
+        m.query = ""; #expect(m.shown.count == 2)
+        m.onlyFavourites = true; #expect(m.shown.map(\.title) == ["Garden"])
+        let id = m.entries.first { $0.title == "Harbour" }!.id
+        m.go(to: id)
+        #expect(!m.onlyFavourites && m.current?.id == id && m.shown.count == 2)
+    }
+    @Test func trashAndForever() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let one = m.put("One"), two = m.put("Two")
+        m.delete(two)
+        #expect(m.current?.id != two && m.shown.map(\.id) == [one] && m.trash.map(\.id) == [two])
+        m.bringBack(two); m.delete(two); m.delete(one)
+        m.bringBack(one)
+        await m.save()
+        await m.deleteForever([two, one])
+        // Only what lies in the trash
+        #expect(m.entries.map(\.id) == [one])
+        #expect(try b.disk().entries.map(\.id) == [one])
+        m.delete(one)
+        m.lock()
+        b.watch.now += 31 * 86_400
+        await m.open(.password(right))
+        #expect(await wait { m.entries.isEmpty })
+        #expect(await wait { (try? b.disk().entries.isEmpty) == true })
+    }
+    @Test func photosGoInAndOutAndBack() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let u = b.url.appendingPathComponent("away.jpg")
+        try b.picture().write(to: u)
+        let id = m.put("With")
+        await m.add([.file(u), .bytes(b.picture(1)), .bytes(Data("no picture".utf8))])
+        #expect(m.current?.photos.count == 2 && m.arriving == 0 && m.messages.count == 1)
+        let first = m.current!.photos[0]
+        let thumb = await m.album.large(first.id, side: 100)
+        #expect(thumb != nil)
+        m.takeOut(first.id)
+        #expect(m.current?.photos.count == 1 && m.current?.removed.count == 1 && m.diary.hasPhoto(first.id))
+        m.write { $0.putBack(first.id) }
+        #expect(m.current?.photos.count == 2 && m.current?.removed.isEmpty == true)
+        m.takeOut(first.id)
+        m.lock()
+        b.watch.now += 31 * 86_400
+        await m.open(.password(right))
+        #expect(await wait { !m.diary.hasPhoto(first.id) })
+        #expect(m.entry(id)?.photos.count == 1 && m.entry(id)?.removed.isEmpty == true)
+        #expect(FileManager.default.fileExists(atPath: u.path))
+    }
+    @Test func aPhotoForAPageThatWasLeft() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let id = m.put("Other")
+        m.new()
+        let p = b.picture()
+        async let adding: Void = m.add([.bytes(p)])
+        #expect(await wait { m.arriving == 1 })
+        m.show(id)
+        await adding
+        #expect(m.entry(id)?.photos.isEmpty == true && m.entries.filter { $0.photos.count == 1 }.count == 1)
+    }
+    @Test func anEarlierStateComesBack() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let id = m.put("Letter", "old words")
+        await m.save()
+        b.watch.now += 3_600
+        await m.add([.bytes(b.picture())])
+        m.write { $0.writing = Writing("new words") }
+        await m.save()
+        await m.showEarlier(id)
+        guard case .earlier(_, let all)? = m.question, let old = all.first(where: { $0.entry.writing.text == "old words" }) else { Issue.record("no earlier state"); return }
+        m.question = nil
+        // Composed letters must not come over the older words
+        m.onTurn = { [weak m] in m?.write { $0.writing = Writing("new words composed") } }
+        let pages = m.pages
+        m.use(old.entry)
+        m.onTurn = {}
+        #expect(m.current?.writing.text == "old words" && m.pages > pages && m.current?.removed.count == 1)
+        await m.save()
+        await m.showEarlier(id)
+        guard case .earlier(_, let more)? = m.question else { Issue.record("no earlier states"); return }
+        #expect(more.contains { $0.entry.writing.text.hasPrefix("new words") })
+    }
+    @Test func passwordAndKey() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        _ = m.put("Mine")
+        #expect(await m.problem(with: other) != nil)
+        #expect(await m.problem(with: right) == nil)
+        m.makeKey()
+        guard case .recovery(let k)? = m.question else { Issue.record("no key"); return }
+        #expect(!m.hasRecovery)
+        await m.finishKey()
+        #expect(m.hasRecovery && m.question == nil)
+        #expect(await m.change(password: other))
+        #expect(throws: (any Error).self) { try b.disk(right) }
+        #expect(try b.disk(other).entries.count == 1)
+        m.lock()
+        await m.open(.recovery(k))
+        #expect(m.isOpen && m.needsPassword)
+        #expect(await m.change(password: right))
+        #expect(!m.needsPassword)
+        #expect(try b.disk(right).entries.count == 1)
+    }
+    @Test func lockingBeforeTheKeyIsDoneIsTold() async {
+        let b = Bench(), m = await b.opened()
+        defer { b.end() }
+        m.makeKey()
+        m.lock()
+        #expect(m.messages.contains { $0.text.contains("That key does not work") })
+    }
+    @Test func safeCopyAndBack() async throws {
+        let b = Bench(), m = await b.opened(), u = b.url.appendingPathComponent("copy.novrinjournal")
+        defer { m.lock(); b.end() }
+        _ = m.put("In the copy")
+        await m.writeCopy(to: u)
+        #expect(m.settings.lastCopy != nil && m.progress == nil)
+        _ = m.put("Later")
+        await m.restore(from: u, .password(right))
+        #expect(m.isOpen && m.entries.map(\.title) == ["In the copy"] && m.diary.earlierDiaries.count == 1)
+        await m.restore(from: u, .password(other))
+        #expect(!m.isOpen && m.openProblem != nil)
+        await m.open(.password(right))
+        #expect(m.entries.count == 1)
+    }
+    @Test func outAndInAgain() async throws {
+        let b = Bench(), m = await b.opened(), u = b.url.appendingPathComponent("out")
+        defer { m.lock(); b.end() }
+        _ = m.put("Sea", "Wind **and** chairs")
+        await m.add([.bytes(b.picture())])
+        _ = m.put("Garden", "Tulips")
+        await m.export(.everything, .markdown, to: u)
+        #expect(m.messages.isEmpty)
+        await m.readImport([u])
+        guard case .imported(let r)? = m.question else { Issue.record("nothing read"); return }
+        m.question = nil
+        await m.bringIn(r)
+        #expect(m.entries.count == 4 && m.shelf.journals.count == 2 && m.shown.count == 2)
+        #expect(m.entries.filter { $0.title == "Sea" }.allSatisfy { $0.photos.count == 1 })
+        #expect(try b.disk().entries.count == 4)
+        let p = b.url.appendingPathComponent("out.pdf")
+        await m.export(.everything, .pdf, to: p)
+        #expect(try Data(contentsOf: p).starts(with: Data("%PDF".utf8)))
+    }
+    @Test func twoAppsDoNotShareADiary() async {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let n = b.model()
+        n.refuse(.unreadable("busy"))
+        await n.open(.password(right))
+        #expect(!n.isOpen)
+    }
+}
+
+@MainActor @Suite struct PageTests {
+    private func page(_ md: String) -> (PageView, () -> Writing) {
+        let v = PageView.make()
+        final class Box { var w = Writing() }
+        let b = Box()
+        v.onChange = { b.w = $0 }
+        v.load(Writing(markdown: md))
+        return (v, { b.w })
+    }
+    @Test(arguments: ["", "One line", "# Head\n\nWords with **bold**, *slant* and ***both***.\n\n- a\n- b\n\n1. x\n2. y\n\n> quoted", "- only\n- "])
+    func showsWhatItWasGiven(_ md: String) {
+        let w = Writing(markdown: md), (v, _) = page(md)
+        #expect(v.writing == w)
+        v.colours(.red, .blue)
+        #expect(v.writing == w)
+    }
+    @Test func typingAndLists() {
+        let (v, w) = page("")
+        v.insertText("Milk", replacementRange: v.selectedRange())
+        v.toggle(Writing.Kind.bullet)
+        v.insertNewline(nil)
+        v.insertText("Bread", replacementRange: v.selectedRange())
+        #expect(w().kinds == [.bullet, .bullet] && w().text == "Milk\nBread")
+        v.insertNewline(nil); #expect(w().kinds.last == .bullet)
+        v.insertNewline(nil)
+        #expect(w().kinds == [.bullet, .bullet, .plain] && w().text == "Milk\nBread\n")
+        v.insertText("After", replacementRange: v.selectedRange())
+        #expect(w().markdown == "- Milk\n- Bread\n\nAfter\n")
+        v.setSelectedRange(NSRange(location: 5, length: 0))
+        v.deleteBackward(nil)
+        #expect(w().kinds == [.bullet, .plain, .plain] && w().text == "Milk\nBread\nAfter")
+    }
+    @Test func boldComesAndGoes() {
+        let (v, w) = page("one two three")
+        v.setSelectedRange(NSRange(location: 4, length: 3))
+        v.toggle(Writing.Style.bold); #expect(w().markdown == "one **two** three\n", "\(w().markdown)")
+        v.toggle(Writing.Style.italic); #expect(w().markdown == "one ***two*** three\n")
+        v.toggle(Writing.Style.bold); v.toggle(Writing.Style.italic); #expect(w().markdown == "one two three\n")
+        v.setSelectedRange(NSRange(location: 13, length: 0))
+        v.toggle(Writing.Style.bold)
+        v.insertText("!", replacementRange: v.selectedRange())
+        #expect(w().markdown == "one two three**!**\n")
+    }
+    @Test func aHeadingIsOneLine() {
+        let (v, w) = page("")
+        v.toggle(Writing.Kind.heading)
+        v.insertText("Sunday", replacementRange: v.selectedRange())
+        v.insertNewline(nil)
+        v.insertText("Quiet", replacementRange: v.selectedRange())
+        #expect(w().kinds == [.heading, .plain])
+    }
+    @Test func strangeLineEndsBecomeOne() {
+        let (v, w) = page("")
+        v.insertText("a\r\nb\u{2028}c\u{85}d", replacementRange: v.selectedRange())
+        #expect(w().text == "a\nb\nc\nd" && w().kinds.count == 4)
+    }
+    @Test func joiningLinesTakesTheFirstKind() {
+        let (v, w) = page("# Head\n\nplain")
+        v.insertText("", replacementRange: NSRange(location: 4, length: 1))
+        #expect(w().text == "Headplain" && w().kinds == [.heading])
+    }
+    @Test func longLinesAreBrokenNotCut() {
+        let s = PageScroll(), v = PageView.make()
+        s.documentView = v
+        s.setFrameSize(NSSize(width: 300, height: 200)); s.tile()
+        #expect(v.frame.width == s.contentSize.width && v.textContainer!.size.width <= s.contentSize.width)
+        s.setFrameSize(NSSize(width: 700, height: 200)); s.tile()
+        #expect(v.frame.width == s.contentSize.width)
+    }
+    @Test func nothingGoesToOtherPrograms() {
+        let v = PageView.make()
+        #expect(!v.isContinuousSpellCheckingEnabled && !v.isGrammarCheckingEnabled && !v.isAutomaticSpellingCorrectionEnabled && !v.isAutomaticTextCompletionEnabled && !v.isAutomaticDataDetectionEnabled && !v.isAutomaticLinkDetectionEnabled)
+        #expect(v.validRequestor(forSendType: .string, returnType: nil) == nil)
+    }
+    @Test func theClipboardIsClearedOnlyOfItsOwn() {
+        let b = NSPasteboard(name: .init("org.novrin.journal.test.\(UUID().uuidString)")), c = Clip(b)
+        defer { b.releaseGlobally() }
+        c.copy("mine")
+        #expect(b.string(forType: .string) == "mine" && b.types?.contains(Clip.concealed) == true)
+        c.clear(); #expect(b.string(forType: .string) == nil)
+        c.copy("mine")
+        b.clearContents(); b.setString("from another program", forType: .string)
+        c.clear(); #expect(b.string(forType: .string) == "from another program")
+    }
+}
