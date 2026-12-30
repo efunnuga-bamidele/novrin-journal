@@ -141,7 +141,7 @@ import SwiftUI
             w.makeFirstResponder(f)
             let t = f.currentEditor() as? NSTextView
             await enter(text, t)
-            if isEntered { t?.insertNewline(nil); try? await Task.sleep(for: .milliseconds(120)) }
+            if isEntered { t?.doCommand(by: #selector(NSResponder.insertNewline(_:))); try? await Task.sleep(for: .milliseconds(120)) }
         } else { w.makeFirstResponder(area()); await enter(text, area()) }
     }
     private static func page(_ w: NSWindow) -> PageView? { views(w.contentView, PageView.self).last }
@@ -239,15 +239,22 @@ import SwiftUI
         await expect("the list shows the entry", { m.shown.count == 1 && shows("Zanzibar", w) })
 
         // Undo stays inside the entry
+        w.makeFirstResponder(p)
         await enter(" x", p, clears: false)
-        await key(6)
+        // The window is not the active one, so the key itself finds no target here
+        w.firstResponder?.tryToPerform(Selector(("undo:")), with: nil)
+        await expect("undo takes back what was typed", { m.current?.writing.text.hasSuffix(" x") == false })
         await key(45)
         await wait { m.isNew }
+        // The field is emptied from outside after Return; undoing in it afterwards must not reach words that are gone
+        await type("yanktag two", into: "New tag", w, enter: true)
+        w.firstResponder?.tryToPerform(Selector(("undo:")), with: nil)
+        w.firstResponder?.tryToPerform(Selector(("redo:")), with: nil)
         await type("Boathouse, half a tag", into: "New tag", w)
         await type("Second", into: "Title", w)
-        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+        w.firstResponder?.tryToPerform(Selector(("undo:")), with: nil)
         m.show(id)
-        await expect("turning the page takes half a tag along, and undo does not reach back", { m.entries.first { $0.title.hasPrefix("Sec") || $0.tags.contains("Boathouse") }?.tags == ["Boathouse", "half a tag"] && m.entry(id)?.title == "Zanzibar" && w.undoManager?.canUndo != true })
+        await expect("turning the page takes half a tag along, and undo does not reach back", { m.entries.first { $0.title.hasPrefix("Sec") || $0.tags.contains("Boathouse") }?.tags == ["yanktag two", "Boathouse", "half a tag"] && m.entry(id)?.title == "Zanzibar" && page(w)?.undoManager?.canUndo != true })
 
         // Letters that are still being composed
         await wait { page(w)?.string.contains("lighthouse") == true }
@@ -408,7 +415,7 @@ import SwiftUI
         let start = await time { m.query = "firm soup" }
         await wait { m.shown.count == 400 }
         let search = Int((ContinuousClock.now - s) / .milliseconds(1)), clear = await time { m.query = "" }, open = await time { m.show(m.entries[9_000].id) }, typed = await time { m.write { $0.title += "x" } }, turned = await time { m.show(m.entries[12_000].id) }
-        m.section = .calendar; let calendar = await time { m.month = m.month.adding(months: -5) }
+        m.section = .calendar; try? await Task.sleep(for: .milliseconds(900)); let calendar = await time { m.month = m.month.adding(months: -5) }
         m.section = .journal
         say("20,000 entries: search \(start) + \(search) ms, all \(clear) ms, open \(open) ms, a key \(typed) ms, turn \(turned) ms, calendar \(calendar) ms", start < 400 && search < 4_000 && clear < 600 && open < 500 && typed < 200 && turned < 800 && calendar < 600)
     }

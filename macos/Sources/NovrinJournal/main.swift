@@ -64,7 +64,8 @@ final class ActionItem: NSMenuItem {
             // Letters that are still being composed count as they stand
             if let t = self.window.firstResponder as? NSTextView, t.hasMarkedText() { t.unmarkText(); t.didChangeText() }
             // What was typed is also in the memory for undo
-            self.window.undoManager?.removeAllActions()
+            (self.window.firstResponder as? QuietTextView)?.forgetSteps()
+            self.model.pageView?.forgetSteps()
         }
         model.onLock = { [weak self] in
             guard let self else { return }
@@ -72,7 +73,9 @@ final class ActionItem: NSMenuItem {
             self.files.close()
             self.menuOnScreen?.cancelTrackingWithoutAnimation()
             self.window.makeFirstResponder(nil)
-            self.window.undoManager?.removeAllActions()
+            self.lineEditor.string = ""
+            self.lineEditor.forgetSteps()
+            self.model.pageView?.load(Writing())
         }
         watch()
         #if DEBUG
@@ -100,6 +103,9 @@ final class ActionItem: NSMenuItem {
         // Also while a panel is open
         RunLoop.main.add(t, forMode: .common)
     }
+    private let lineEditor = QuietTextView.forFields()
+    /// The covered fields keep the one of macOS.
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { client is QuietField ? lineEditor : nil }
     func windowWillBeginSheet(_ n: Notification) { Task { window.attachedSheet?.preventsApplicationTerminationWhenModal = false; window.attachedSheet?.sharingType = .none } }
     func applicationDidBecomeActive(_ notification: Notification) { model.clockChanged(); model.lookAgain() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

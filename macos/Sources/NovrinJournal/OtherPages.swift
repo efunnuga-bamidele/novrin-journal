@@ -15,7 +15,8 @@ struct CalendarPage: View {
         return (0..<weeks * 7).map { m.adding($0 - before) }
     }
     var body: some View {
-        let all = Dictionary(grouping: model.entries.lazy.filter { $0.deleted == nil && $0.day >= cells[0] && $0.day <= cells.last! }) { $0.day }
+        let cells = cells, first = cells[0], end = cells[cells.count - 1]
+        let all = Dictionary(grouping: model.entries.lazy.filter { $0.day >= first && $0.day <= end && $0.deleted == nil }) { $0.day }
         SteadyScroll(most: 1000) { width in
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -125,7 +126,8 @@ struct ChartsPage: View {
                 Picker("Time", selection: $span) { ForEach(Span.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.fixedSize()
                 Picker("Average of each", selection: $step) { Text("Week").tag(Statistics.Step.week); Text("Month").tag(Statistics.Step.month) }.fixedSize()
                 Spacer()
-                Toggle("As numbers", isOn: $asNumbers).toggleStyle(.switch).controlSize(.small)
+                Text("As numbers").accessibilityHidden(true)
+                Toggle("As numbers", isOn: $asNumbers).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }.font(.system(size: 13))
             if let m = rows.first, m.isMood { MoodCounts(all: moods) }
             ForEach(rows) { r in

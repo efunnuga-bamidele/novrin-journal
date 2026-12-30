@@ -67,6 +67,8 @@ final class PageView: QuietTextView {
         }
         tail = w.kinds[last]
         textStorage!.setAttributedString(all)
+        forgetSteps()
+        touched = nil
         setSelectedRange(NSRange(location: all.length, length: 0))
         fitTyping()
         needsDisplay = true

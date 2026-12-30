@@ -28,12 +28,25 @@ import SwiftUI
 
 /// A text view that hands nothing to other programs: no spell checker, no completion, no writing tools, no services, no look-up, no dragging out.
 class QuietTextView: NSTextView {
+    /// One of its own. In the window's, steps of one field stood beside those of another, and no longer fitted a text that was set from outside: undoing them threw.
+    private let steps = UndoManager()
+    override var undoManager: UndoManager? { steps }
+    /// Whenever the words are set from outside. What was typed would also still be in the memory.
+    func forgetSteps() { breakUndoCoalescing(); steps.removeAllActions() }
     func quieten() {
         (isRichText, importsGraphics, allowsUndo, usesFontPanel, usesFindPanel) = (false, false, true, false, false)
         (isContinuousSpellCheckingEnabled, isGrammarCheckingEnabled, isAutomaticSpellingCorrectionEnabled, isAutomaticTextReplacementEnabled) = (false, false, false, false)
         (isAutomaticQuoteSubstitutionEnabled, isAutomaticDashSubstitutionEnabled, isAutomaticDataDetectionEnabled, isAutomaticLinkDetectionEnabled) = (false, false, false, false)
         (isAutomaticTextCompletionEnabled, smartInsertDeleteEnabled, inlinePredictionType) = (false, false, .no)
         if #available(macOS 15, *) { (writingToolsBehavior, mathExpressionCompletionType) = (.none, .no) }
+    }
+    // The window would ask its own history
+    @objc func undo(_ sender: Any?) { if steps.canUndo { breakUndoCoalescing(); steps.undo() } }
+    @objc func redo(_ sender: Any?) { if steps.canRedo { steps.redo() } }
+    override func validateMenuItem(_ m: NSMenuItem) -> Bool {
+        if m.action == #selector(undo(_:)) { return steps.canUndo }
+        if m.action == #selector(redo(_:)) { return steps.canRedo }
+        return super.validateMenuItem(m)
     }
     private var chosen: String { (string as NSString).substring(with: selectedRange()) }
     override func copy(_ sender: Any?) { if selectedRange().length > 0 { Clip.shared.copy(chosen) } }
@@ -54,14 +67,14 @@ class QuietTextView: NSTextView {
         return m
     }
 }
+/// No properties here: AppKit copies cells byte for byte, and the copy would let go of what it never held.
 private final class QuietCell: NSTextFieldCell {
-    private var editor: QuietTextView?
-    override func fieldEditor(for controlView: NSView) -> NSTextView? {
-        if editor == nil { let e = QuietTextView(frame: .zero); e.isFieldEditor = true; editor = e }
-        return editor
-    }
     // The cell sets some of them back whenever editing begins
-    override func setUpFieldEditorAttributes(_ t: NSText) -> NSText { let s = super.setUpFieldEditorAttributes(t); (s as? QuietTextView)?.quieten(); return s }
+    override func setUpFieldEditorAttributes(_ t: NSText) -> NSText { let s = super.setUpFieldEditorAttributes(t); if let t = s as? QuietTextView { t.quieten(); t.forgetSteps() }; return s }
+}
+/// The window has one for all its lines, as macOS does it. One for each line could be drawn after its line was gone, and crashed.
+extension QuietTextView {
+    static func forFields() -> QuietTextView { let e = QuietTextView(frame: .zero); e.isFieldEditor = true; e.quieten(); return e }
 }
 final class QuietField: NSTextField {
     override class var cellClass: AnyClass? { get { QuietCell.self } set {} }
@@ -108,7 +121,7 @@ struct SecretLine: NSViewRepresentable {
     func takeFocus(_ f: NSTextField) { DispatchQueue.main.async { [weak f] in if let f { f.window?.makeFirstResponder(f) } } }
     func update(_ f: NSTextField, _ text: String, _ change: @escaping (String) -> Void, _ enter: (() -> Void)?) {
         (self.change, self.enter) = (change, enter)
-        if f.stringValue != text { f.stringValue = text }
+        if f.stringValue != text { f.stringValue = text; (f.currentEditor() as? QuietTextView)?.forgetSteps() }
     }
     func controlTextDidChange(_ n: Notification) { if let f = n.object as? NSTextField { change(f.stringValue) } }
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
@@ -141,6 +154,6 @@ struct Area: NSViewRepresentable {
         c.coordinator.change = change
         guard let t = s.documentView as? NSTextView else { return }
         t.textColor = .labelColor
-        if t.string != text { t.string = text }
+        if t.string != text { t.string = text; (t as? QuietTextView)?.forgetSteps() }
     }
 }

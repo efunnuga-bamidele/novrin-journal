@@ -395,6 +395,51 @@ extension JournalModel {
         s.setFrameSize(NSSize(width: 700, height: 200)); s.tile()
         #expect(v.frame.width == s.contentSize.width)
     }
+    @Test(arguments: 1...8) func undoingFitsAlways(_ seed: UInt64) {
+        var x = seed &* 0x9E37_79B9_7F4A_7C15
+        func dice(_ n: Int) -> Int { x = x &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return Int(x >> 33) % n }
+        let start = Writing(markdown: "# Head\n\n- one\n- two\n\nwords **bold** end"), v = PageView.make(), u = v.undoManager!
+        u.groupsByEvent = false
+        v.load(start)
+        for _ in 0..<600 {
+            let n = (v.string as NSString).length, a = dice(n + 1)
+            if dice(4) == 0 { v.setSelectedRange(NSRange(location: a, length: dice(n - a + 1))) }
+            switch dice(9) {
+            case 0: if u.canUndo { u.undo() }
+            case 1: if u.canRedo { u.redo() }
+            case let k:
+                u.beginUndoGrouping()
+                switch k {
+                case 2, 3: v.insertText(["a", "né ", "x\ny", "🙂"][dice(4)], replacementRange: v.selectedRange())
+                case 4: v.insertNewline(nil)
+                case 5: v.deleteBackward(nil)
+                case 6: v.toggle(Writing.Kind.allCases[dice(5)])
+                default: v.toggle(k == 7 ? Writing.Style.bold : .italic)
+                }
+                v.breakUndoCoalescing()
+                u.endUndoGrouping()
+            }
+            let w = v.writing
+            #expect(w.text == v.string && w.kinds.count == v.string.split(separator: "\n", omittingEmptySubsequences: false).count)
+        }
+        while u.canUndo { u.undo() }
+        #expect(v.string == start.text)
+        v.load(Writing("other"))
+        #expect(!u.canUndo && !u.canRedo)
+    }
+    @Test func theMenuFindsTheStepsOfTheField() {
+        let v = PageView.make(), w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .titled, backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.contentView!.addSubview(v)
+        w.makeFirstResponder(v)
+        let undo = NSMenuItem(title: "", action: #selector(QuietTextView.undo(_:)), keyEquivalent: "z"), redo = NSMenuItem(title: "", action: #selector(QuietTextView.redo(_:)), keyEquivalent: "Z")
+        v.load(Writing("one"))
+        #expect(!v.validateMenuItem(undo))
+        v.insertText(" two", replacementRange: v.selectedRange())
+        #expect(v.validateMenuItem(undo) && !v.validateMenuItem(redo))
+        #expect(w.firstResponder!.tryToPerform(undo.action!, with: nil) && v.string == "one" && v.validateMenuItem(redo))
+        #expect(w.firstResponder!.tryToPerform(redo.action!, with: nil) && v.string == "one two")
+    }
     @Test func nothingGoesToOtherPrograms() {
         let v = PageView.make()
         #expect(!v.isContinuousSpellCheckingEnabled && !v.isGrammarCheckingEnabled && !v.isAutomaticSpellingCorrectionEnabled && !v.isAutomaticTextCompletionEnabled && !v.isAutomaticDataDetectionEnabled && !v.isAutomaticLinkDetectionEnabled)
