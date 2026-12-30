@@ -42,7 +42,7 @@ import Testing
     @Test(arguments: ["*", "**a ", "_", "[", "![", "> ", "\\", "`", "* ", "*a_b", "1. ", "a\n", "\n", "> a\n", "- a\n", "é*a* ", "**é**\n"]) func hostileMarkdownIsQuick(_ t: String) {
         let s = ContinuousClock.now, long = String(repeating: t, count: 1_000_000 / t.count), a = Writing(markdown: long)
         _ = a.markdown
-        _ = Import.pictures(long) { _, _ in true }
+        _ = Import.pictures(long) { _, _ in "" }
         // Under two seconds here; one copy for each line would take half a minute
         #expect(ContinuousClock.now - s < .seconds(20))
     }

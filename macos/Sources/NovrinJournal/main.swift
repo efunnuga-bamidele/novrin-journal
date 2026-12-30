@@ -110,6 +110,12 @@ final class ActionItem: NSMenuItem {
     func applicationDidBecomeActive(_ notification: Notification) { model.clockChanged(); model.lookAgain() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model.arriving > 0 {
+            let a = NSAlert()
+            (a.messageText, a.informativeText) = ("Photos are still being put in", "If you quit now, some of them will be missing. The files they come from stay where they are.")
+            for t in ["Do Not Quit", "Quit Anyway"] { a.addButton(withTitle: t) }
+            if a.runModal() == .alertFirstButtonReturn { window.makeKeyAndOrderFront(nil); return .terminateCancel }
+        }
         while !model.saveNow() {
             let a = NSAlert()
             (a.messageText, a.informativeText) = ("What you wrote last is not saved", (model.saveProblem ?? "") + " If you quit now, it is lost.")

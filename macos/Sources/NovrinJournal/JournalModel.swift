@@ -428,13 +428,15 @@ final class Hays: @unchecked Sendable {
         take()
         firstChange = nil
         let mine = session, d = diary
-        while !pending.isEmpty || isShelfPending {
+        // One that fails must not hold back the other
+        var bad: (any Error)?
+        while !pending.isEmpty || isShelfPending && bad == nil {
             // The shelf first: an entry may be in a journal that only the new one names
-            if isShelfPending {
+            if isShelfPending, bad == nil {
                 let s = shelf
                 let r: Result<Void, any Error> = await withCheckedContinuation { go in line.async { go.resume(returning: Result { try d.save(s) }) } }
                 if mine.isOn { return false }
-                if case .failure(let e) = r { return failed(e) }
+                if case .failure(let e) = r { bad = e; continue }
                 // Only now: whoever locks or quits meanwhile must see that it is not on the disk yet
                 if shelf == s { isShelfPending = false }
                 continue
@@ -445,6 +447,7 @@ final class Hays: @unchecked Sendable {
             if mine.isOn { return false }
             if let e = done(r) { return failed(e) }
         }
+        if let bad { return failed(bad) }
         saveProblem = nil
         return true
     }
@@ -537,11 +540,15 @@ final class Hays: @unchecked Sendable {
     }
     /// After opening: what lay in the trash for 30 days goes.
     private func cleanUp() {
-        // After a long time away the trash waits until the next opening. The clock of the Mac may be wrong, and this cannot be undone
-        let now = time, last = shelf.opened, wait = last.map { now - $0 > 25 * 86_400 } == true && shelf.waits != true
-        if last == nil || wait || shelf.waits != nil || abs(now - last!) > 86_400 { edit { $0.opened = now; $0.waits = wait ? true : nil } }
-        if wait { return }
-        let limit = now - Limits.trashDays * 86_400, old = entries.filter { ($0.deleted ?? .max) < limit }.map(\.id)
+        // After a long time away the trash waits for a day. The clock of the Mac may be wrong, and this cannot be undone
+        let now = time, last = shelf.opened ?? now, limit = now - Limits.trashDays * 86_400
+        // It has waited, but not yet for a day
+        if shelf.waits == true, (0..<86_400).contains(now - last) { return }
+        let hasOld = entries.contains { ($0.deleted ?? .max) < limit || $0.removed.contains { $0.time < limit } }
+        let wait = shelf.waits != true && now - last > 25 * 86_400 && hasOld
+        if shelf.opened == nil || wait || shelf.waits != nil || abs(now - last) > 86_400 { edit { $0.opened = now; $0.waits = wait ? true : nil } }
+        if wait { messages.append(Message(text: "By this Mac's clock you were away for a long time. What lies in the trash for more than \(Limits.trashDays) days goes for ever tomorrow. If the date \(Self.long(today)) is wrong, set the clock right first.")); return }
+        let old = entries.filter { ($0.deleted ?? .max) < limit }.map(\.id)
         let photos = entries.filter { e in !old.contains(e.id) && e.removed.contains { $0.time < limit } }
         guard !old.isEmpty || !photos.isEmpty else { return }
         Task {
@@ -588,7 +595,7 @@ final class Hays: @unchecked Sendable {
         guard isOpen, let page = current, !all.isEmpty else { return }
         let id = page.id, mine = session, d = diary, p = pictures, keeps = settings.keepsOriginals
         arriving += all.count
-        var done = 0
+        var done = 0, wasThere = entry(id) != nil
         for one in all {
             let has = (current?.id == id ? current : entry(id))?.photos.count ?? 0
             let name: String = if case .file(let u) = one { "“\(u.lastPathComponent)”" } else { "The picture" }
@@ -609,13 +616,14 @@ final class Hays: @unchecked Sendable {
                     return Photo(id: try d.putPhoto(preview: r.preview, photo: r.photo, original: keeps ? raw : nil), width: r.width, height: r.height, hasOriginal: keeps)
                 }
                 if mine.isOn { return }
-                if current?.id == id { write { $0.photos.append(photo) } } else if entry(id) != nil { change(id) { $0.photos.append(photo) } } else {
+                if current?.id == id { write { $0.photos.append(photo) } } else if entry(id) != nil { change(id) { $0.photos.append(photo) } } else if !wasThere {
                     // It was a new page that somebody left: the first photo makes it an entry, the others find it
                     var e = Entry(journal: shelf.journals.contains { $0.id == page.journal } ? page.journal : shelf.journals[0].id, day: page.day, minute: page.minute, now: time)
                     e.id = id
                     e.photos = [photo]
                     put(e); changed(); soon()
                 }
+                if entry(id) != nil { wasThere = true }
                 done += 1
             } catch {
                 if mine.isOn { return }
@@ -739,13 +747,17 @@ final class Hays: @unchecked Sendable {
         edit { $0.journals.append(j) }
         guard await save() else { return }
         // What was saved counts, also when it is stopped in the middle
-        let box = Box(), all = r.found
+        let box = Box(), all = r.found, things = shelf.things, mine = session
         _ = await working("Bringing entries in", "Not everything came in.") { d, stop, tell in
             for (n, f) in all.enumerated() {
                 if stop() { throw Trouble.stopped }
                 try autoreleasepool {
                     var e = f.entry
                     e.journal = j.id
+                    var rest: [(String, String)] = []
+                    // “Sleep: 7.5 hours” of an own export finds its place again
+                    for (k, v) in f.rest { if let t = things.first(where: { $0.name == k }), e.things[t.id] == nil, v.count <= 200 { e.things[t.id] = !t.unit.isEmpty && v.hasSuffix(" " + t.unit) ? String(v.dropLast(t.unit.count + 1)) : v } else { rest.append((k, v)) } }
+                    Import.append(rest, to: &e)
                     for (k, u) in f.photos.enumerated() {
                         do {
                             let raw = try Import.photo(u, mustBe: k < f.mustBe.count ? f.mustBe[k] : nil), c = try p.clean(raw)
@@ -762,14 +774,15 @@ final class Hays: @unchecked Sendable {
             }
         }
         // Locked meanwhile: they are on the disk, and read when it is opened again
-        guard isOpen, shelf.journals.contains(j) else { return }
+        guard isOpen, !mine.isOn else { return }
+        let isThere = shelf.journals.contains { $0.id == j.id }, name = name(of: j.id)
         entries = (entries + box.done).sorted { $0.order < $1.order }
         version += 1
         changed()
-        var text = box.done.count == all.count ? "\(all.count == 1 ? "One entry is" : "\(all.count) entries are") in, in the journal “\(j.name)”." : "\(box.done.count) of \(all.count) entries are in, in the journal “\(j.name)”."
+        var text = box.done.count == all.count ? "\(all.count == 1 ? "One entry is" : "\(all.count) entries are") in, in the journal “\(name)”." : "\(box.done.count) of \(all.count) entries are in, in the journal “\(name)”."
         if box.missing > 0 { text += box.missing == 1 ? " One photo could not be found or read." : " \(box.missing) photos could not be found or read." }
         messages.append(Message(text: text + " The files still lie unprotected where they were."))
-        journal = j.id
+        journal = isThere ? j.id : nil
     }
     /// Filled by one thread, and read when that is done.
     private final class Box: @unchecked Sendable { var done: [Entry] = [], missing = 0 }

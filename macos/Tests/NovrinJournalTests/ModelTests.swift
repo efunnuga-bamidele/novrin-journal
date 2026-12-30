@@ -197,8 +197,15 @@ extension JournalModel {
         // The clock may be wrong: after a long time away nothing goes at once
         await m.open(.password(right))
         await m.save()
+        #expect(m.entries.map(\.id) == [one] && m.messages.contains { $0.text.contains("goes for ever tomorrow") })
+        // Also not at the next unlocking, some minutes later
+        m.lock()
+        b.watch.now += 600
+        await m.open(.password(right))
+        await m.save()
         #expect(m.entries.map(\.id) == [one])
         m.lock()
+        b.watch.now += 86_400
         await m.open(.password(right))
         #expect(await wait { m.entries.isEmpty })
         #expect(await wait { (try? b.disk().entries.isEmpty) == true })
@@ -275,6 +282,55 @@ extension JournalModel {
         m.lock()
         _ = await saving
         #expect(m.messages.contains { $0.text.contains("settings could not be saved") })
+    }
+    /// The settings cannot be written, and that does not hold back what was written on the page.
+    @Test func settingsThatFailHoldNothingBack() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.diary.disk.before = nil; m.lock(); b.end() }
+        await m.save()
+        let n = Counter()
+        m.diary.disk.goesOn = true
+        // The first write is that of the settings
+        m.diary.disk.before = { s in if s == "begin", n.next() == 1 { throw Trouble.unreadable("full") } }
+        m.edit { $0.journals.append(.init("Second")) }
+        m.write { $0.writing = Writing("still written") }
+        #expect(await m.save() == false)
+        #expect(m.saveProblem != nil && !m.isSaved)
+        #expect(try b.disk().entries.map(\.writing.text) == ["still written"])
+        #expect(await m.save() && m.isSaved && m.saveProblem == nil)
+        #expect(try b.disk().shelf.journals.count == 2)
+    }
+    /// The new journal gets another name while the entries still come in.
+    @Test func renamedWhileImporting() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        await m.save()
+        let u = b.url.appendingPathComponent("in")
+        try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        for n in 0..<60 { try Data("---\ntitle: T\(n)\nSleep: \"6.5 hours\"\nplace: Harbour\n---\nwords \(n)".utf8).write(to: u.appendingPathComponent("\(n).md")) }
+        await m.readImport([u])
+        guard case .imported(let r)? = m.question else { Issue.record("nothing read"); return }
+        async let coming: Void = m.bringIn(r)
+        #expect(await wait { m.shelf.journals.count == 2 && m.progress != nil })
+        m.edit { $0.journals[1].name = "Renamed" }
+        await coming
+        #expect(m.entries.count == 60 && m.messages.contains { $0.text.contains("“Renamed”") } && m.journal == m.shelf.journals[1].id)
+        // What this diary also notes goes there, the rest into the text
+        let sleep = m.shelf.things[0].id
+        #expect(m.entries.allSatisfy { $0.things[sleep] == "6.5" && $0.writing.text.hasSuffix("place: Harbour") })
+    }
+    /// Deleted for ever while its photo is still being read: it does not come back.
+    @Test func aPhotoForAnEntryThatIsGone() async throws {
+        let b = Bench(), m = await b.opened()
+        defer { m.lock(); b.end() }
+        let id = m.put("Gone", "words"), p = b.picture()
+        await m.save()
+        async let adding: Void = m.add([.bytes(p)])
+        #expect(await wait { m.arriving == 1 })
+        m.delete(id)
+        await m.deleteForever([id])
+        await adding
+        #expect(m.entry(id) == nil && m.entries.isEmpty)
     }
     /// Locking while the diary opens does not hold up the window, and the diary is shut afterwards.
     @Test func lockingWhileItOpens() async throws {
@@ -421,6 +477,27 @@ extension JournalModel {
         v.setSelectedRange(NSRange(location: 0, length: 3))
         v.insertText("z", replacementRange: v.selectedRange())
         #expect(full == 2 && w().length == Limits.text - 2)
+    }
+    /// macOS keeps what ⌃K and its sisters delete in one store for the whole app. Nothing of the diary may get there.
+    @Test func deletingToAnEndKeepsNothing() {
+        let all: [(Selector, String)] = [(#selector(NSResponder.deleteToEndOfParagraph(_:)), "one \nthree four"), (#selector(NSResponder.deleteToEndOfLine(_:)), "one \nthree four"), (#selector(NSResponder.deleteToBeginningOfParagraph(_:)), "two\nthree four"), (#selector(NSResponder.deleteToBeginningOfLine(_:)), "two\nthree four"), (#selector(NSResponder.deleteWordForward(_:)), "one \nthree four"), (#selector(NSResponder.deleteWordBackward(_:)), "two\nthree four")]
+        for (s, left) in all {
+            let (v, w) = page("one two\n\nthree four")
+            v.setSelectedRange(NSRange(location: 4, length: 0))
+            v.doCommand(by: s)
+            #expect(v.string == left && w().text == left, "\(s) \(v.string.debugDescription)")
+            // A plain view of macOS would get it out of the store
+            let other = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 50)), field = QuietTextView.forFields()
+            other.yank(nil); field.yank(nil); field.doCommand(by: #selector(QuietTextView.yankAndSelect(_:)))
+            #expect(other.string.isEmpty && field.string.isEmpty, "\(s) \(other.string)")
+        }
+        // At the end of a paragraph the next one comes up
+        let (v, _) = page("one\n\ntwo")
+        v.setSelectedRange(NSRange(location: 3, length: 0))
+        v.deleteToEndOfParagraph(nil)
+        #expect(v.string == "onetwo")
+        v.undo(nil)
+        #expect(v.string == "one\ntwo")
     }
     @Test func typingAndLists() {
         let (v, w) = page("")

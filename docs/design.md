@@ -164,7 +164,7 @@ Each step is finished on the disk (`F_FULLFSYNC`) before the next.
 
 **A photo** is written whole, read back and opened before any entry names it.
 
-**The trash** is emptied on opening, of what lay there for 30 days. When the diary was not opened for more than 25 days, that waits until the opening after: the clock of the Mac may be wrong, and this cannot be undone.
+**The trash** is emptied on opening, of what lay there for 30 days. When the diary was not opened for more than 25 days, that waits for at least a day, and the app says so: the clock of the Mac may be wrong, and this cannot be undone.
 
 **Deleting for ever:** first the list is written without the entry, then the entry, its earlier states and its photos are removed. Stopped in between, the entry is still in the trash.
 
@@ -205,6 +205,7 @@ A photo taken out of an entry stays 30 days with the entry before it is removed.
 - It locks after the chosen time without a key or click (5 minutes), on sleep, when the screen locks, the screen saver starts or another user comes to the front, and with ⌘L. Everything is saved first. Opened again within the hour, it goes back to the entry that was open.
 - Window title, Dock picture and menus name nothing from the diary. macOS keeps no state of the window, no recent files, no undo after locking.
 - Text fields and the page have no spell checker, no completion, no writing tools, no services and no look-up, because those hand words to other programs of macOS, and some can learn them. So there is no marking of spelling mistakes in this version.
+- The keys that delete to an end or a word (⌃K and others) only delete. In other apps macOS keeps those words for ⌃Y, also for other fields, and here that would last beyond locking.
 - Copied text is marked as private for clipboard managers, stays on this Mac, and is taken off the clipboard on locking and quitting if nothing else was copied since.
 - No network, no Keychain, no log, no temporary files with contents.
 - **Moods** are five steps, always optional. The charts show averages of what was noted, and how many notes are behind them. They compare nothing, explain nothing and give no advice.
@@ -213,7 +214,7 @@ A photo taken out of an entry stays 30 days with the entry before it is removed.
 ## 7. In and out
 
 - **Export** of this entry, of the entries in the list, or of everything, as PDF, Markdown with photos, or plain text. A warning comes first: the copy is not encrypted. It is written beside the chosen place as `Unfinished export …`, read back where that can be checked, and renamed when whole. The name can be seen on purpose: after a crash or a power cut the plain copy that is left must not lie there hidden.
-- **Import** of Markdown and text files: one entry each. The day comes from the head of the file (`date:`), from a name that begins with `YYYY-MM-DD`, or from the file. Pictures that a Markdown file names are taken only from the same folder or below.
+- **Import** of Markdown and text files: one entry each. The day comes from the head of the file (`date:`), from a name that begins with `YYYY-MM-DD`, or from the file. Pictures that a Markdown file names are taken only from the same folder or below. No words are dropped: what the head of a file says and an entry has no place for is put at the end of the text, or to the small things to note if one has that name. Only the name of the journal there is not taken over.
 - **Import from Day One**: see section 8.
 - An import first reads and shows what it found. Nothing that is there is changed: everything comes in as new entries in a journal of its own.
 - Limits: section 9. All reading takes time in proportion to the size.

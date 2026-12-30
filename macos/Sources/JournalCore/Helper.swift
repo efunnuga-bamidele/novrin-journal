@@ -193,12 +193,14 @@ public final class Pictures: @unchecked Sendable {
     }
     private func ask(_ d: Data, _ side: Int) throws -> (UInt8, Data) {
         let begin = ProcessInfo.processInfo.systemUptime
+        // Looked at in every round: also one that answers byte by byte has to end
+        func hurry() throws { if ProcessInfo.processInfo.systemUptime - begin > patience { throw Fall.slow } }
         func wait(_ f: Int32, _ e: Int32) throws {
             while true {
                 if stopTurn.withLock({ isStopping }) { throw Trouble.stopped }
                 var p = pollfd(fd: f, events: Int16(e), revents: 0)
                 if poll(&p, 1, 50) > 0 { return }
-                if ProcessInfo.processInfo.systemUptime - begin > patience { throw Fall.slow }
+                try hurry()
                 if memory() > memoryMost { throw Fall.memory }
             }
         }
@@ -206,6 +208,7 @@ public final class Pictures: @unchecked Sendable {
             try d.withUnsafeBytes { p in
                 var at = 0
                 while at < p.count {
+                    try hurry()
                     let n = write(input, p.baseAddress! + at, min(p.count - at, 1 << 20))
                     if n > 0 { at += n } else if errno == EAGAIN { try wait(input, POLLOUT) } else if errno != EINTR { throw Fall.crashed }
                 }
@@ -214,6 +217,7 @@ public final class Pictures: @unchecked Sendable {
         func get(_ count: Int) throws -> Data {
             var d = Data(count: count), at = 0
             while at < count {
+                try hurry()
                 let n = d.withUnsafeMutableBytes { read(output, $0.baseAddress! + at, count - at) }
                 if n > 0 { at += n } else if n < 0, errno == EAGAIN { try wait(output, POLLIN) } else if n == 0 || errno != EINTR { throw Fall.crashed }
             }

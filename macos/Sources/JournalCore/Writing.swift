@@ -135,7 +135,7 @@ public struct Writing: Equatable, Sendable {
 
     /// Reads simple Markdown. What it does not know stays as it is written. The work grows only with the length.
     public init(markdown: String) {
-        var out: [(kind: Kind, pieces: [Piece])] = [], isCode = false
+        var out: [(kind: Kind, pieces: [Piece])] = [], code: Character?
         // The paragraph being read. Two variables, so that a line more never copies all lines before it
         var open: Kind?, words = "", isBroken = false
         func close() { if let k = open { out.append((k, Self.pieces(words))) }; (open, words, isBroken) = (nil, "", false) }
@@ -143,8 +143,13 @@ public struct Writing: Equatable, Sendable {
         func more(_ t: String) { words += " "; words += t }
         for raw in Writing(markdown).text.split(separator: "\n", omittingEmptySubsequences: false) {
             let l = raw.trimmingCharacters(in: .whitespaces)
-            if l.hasPrefix("```") || l.hasPrefix("~~~") { close(); isCode.toggle(); continue }
-            if isCode { out.append((.plain, raw.isEmpty ? [] : [Piece(text: String(raw), style: [])])); continue }
+            // Three or more of one sign begin code, and alone in a line they end it. Other words in such a line are kept
+            if let c = l.first, c == "`" || c == "~", l.hasPrefix(String(repeating: c, count: 3)), code == nil || code == c {
+                let words = l.drop { $0 == c }.trimmingCharacters(in: .whitespaces)
+                if code != nil, words.isEmpty { code = nil; continue }
+                if code == nil, c == "~" || !words.contains("`") { close(); code = c; if !words.isEmpty { out.append((.plain, [Piece(text: words, style: [])])) }; continue }
+            }
+            if code != nil { out.append((.plain, raw.isEmpty ? [] : [Piece(text: String(raw), style: [])])); continue }
             if l.isEmpty { close(); continue }
             if l == "&nbsp;" { close(); out.append((.plain, [])); continue }
             if l.first == "#" {

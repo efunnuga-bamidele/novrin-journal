@@ -48,6 +48,27 @@ class QuietTextView: NSTextView {
         if m.action == #selector(redo(_:)) { return steps.canRedo }
         return super.validateMenuItem(m)
     }
+    // The keys that delete to an end or a word (⌃K, ⌘⌫, ⌥⌫) put the words into a store of macOS, one for the whole app, and ⌃Y brings them back anywhere, also after locking. Here they only delete
+    private func wipe(_ choose: () -> Void, else one: () -> Void) {
+        if selectedRange().length == 0 { choose() }
+        if selectedRange().length > 0 { insertText("", replacementRange: selectedRange()) } else { one() }
+    }
+    private var here: NSRange { (string as NSString).paragraphRange(for: NSRange(location: selectedRange().location, length: 0)) }
+    override func deleteToEndOfParagraph(_ sender: Any?) {
+        wipe({
+            var end = here.upperBound
+            if end > here.location, (string as NSString).character(at: end - 1) == 10 { end -= 1 }
+            setSelectedRange(NSRange(location: selectedRange().location, length: max(0, end - selectedRange().location)))
+        }, else: { deleteForward(sender) })
+    }
+    override func deleteToBeginningOfParagraph(_ sender: Any?) { wipe({ setSelectedRange(NSRange(location: here.location, length: selectedRange().location - here.location)) }, else: { deleteBackward(sender) }) }
+    override func deleteToEndOfLine(_ sender: Any?) { wipe({ moveToEndOfLineAndModifySelection(sender) }, else: { deleteForward(sender) }) }
+    override func deleteToBeginningOfLine(_ sender: Any?) { wipe({ moveToBeginningOfLineAndModifySelection(sender) }, else: { deleteBackward(sender) }) }
+    override func deleteWordForward(_ sender: Any?) { wipe({ moveWordForwardAndModifySelection(sender) }, else: {}) }
+    override func deleteWordBackward(_ sender: Any?) { wipe({ moveWordBackwardAndModifySelection(sender) }, else: {}) }
+    override func deleteToMark(_ sender: Any?) {}
+    override func yank(_ sender: Any?) {}
+    @objc func yankAndSelect(_ sender: Any?) {}
     private var chosen: String { (string as NSString).substring(with: selectedRange()) }
     override func copy(_ sender: Any?) { if selectedRange().length > 0 { Clip.shared.copy(chosen) } }
     override func cut(_ sender: Any?) { if selectedRange().length > 0 { Clip.shared.copy(chosen); insertText("", replacementRange: selectedRange()) } }

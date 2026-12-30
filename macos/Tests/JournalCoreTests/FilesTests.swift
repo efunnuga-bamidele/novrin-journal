@@ -137,6 +137,54 @@ func picture(_ w: Int = 300, _ h: Int = 200, _ type: UTType = .jpeg, turned: Int
         #expect(throws: Trouble.self) { _ = try Import.photo(r.found[0].photos[1], mustBe: r.found[0].mustBe[1]) }
     }
 
+    /// Everything that somebody can read of what came in.
+    private func words(_ f: Import.Found) -> String {
+        var e = f.entry
+        Import.append(f.rest, to: &e)
+        return ([e.title, e.writing.text] + e.tags + f.captions).joined(separator: "\n")
+    }
+    @Test func importLosesNoWords() throws {
+        let u = URL(fileURLWithPath: "/nowhere/note.md"), long = String(repeating: "long heading ", count: 60) + "LASTWORD"
+        func md(_ s: String) throws -> Import.Found { try Import.markdown(s, file: u, made: .distantPast, journal: "x", zone: zone, now: 5) }
+        func one(_ s: String) throws -> Import.Found {
+            let d = try JSONSerialization.data(withJSONObject: ["entries": [["creationDate": "2026-05-03T10:00:00Z", "text": s, "tags": [String(repeating: "t", count: 70) + "TAGEND"]]]])
+            return try Import.dayOne(d, folder: u.deletingLastPathComponent(), journal: "x", now: 5, stop: { false }).0[0]
+        }
+        for f in [md, one] {
+            #expect(words(try f("# \(long)\n\nrest")).contains("LASTWORD"))
+            #expect(words(try f("wow![1] and then SECRETWORDS happened.\n\n![](dayone-moment://AB)")).contains("SECRETWORDS"))
+            #expect(words(try f("wow![1] and SECRETWORDS ![](dayone-moment://AB) more")).contains("SECRETWORDS"))
+            #expect(words(try f("```x``` LOSTWORDS here\n\nafter")).contains("LOSTWORDS here"))
+            #expect(words(try f("``` INFOWORDS\ncode\n``` ENDWORDS\n~~~\n```\nafter")).contains("INFOWORDS"))
+        }
+        #expect(words(try one("![CAPTION of it](dayone-moment://AB)")).contains("CAPTION of it"))
+        #expect(words(try one("x")).contains("TAGEND"))
+        // Two lines of --- around words are no head
+        let w = try md("---\nMy first words here\nand more\n---\nafter")
+        #expect(w.entry.writing.text.contains("My first words here") && w.entry.writing.text.contains("after"))
+        #expect(try md("---\nWe said: nothing\n  further in\n---\nafter").entry.writing.text.contains("further in"))
+        // In a real one, what has no place is kept
+        let h = try md("---\ntitle: \"A\"\nmood: like a KITE\nplace: HARBOUR\npeople:\n  - MIRA\ntags:\n  - sea\n---\n\nText")
+        #expect(h.entry.title == "A" && h.entry.tags == ["sea"] && h.entry.writing.text.trimmingCharacters(in: .newlines) == "Text")
+        #expect(h.rest.map(\.0) == ["mood", "place", "people"] && h.rest.map(\.1) == ["like a KITE", "HARBOUR", "MIRA"])
+    }
+    /// Signs of Markdown and words in any order: each word is there afterwards.
+    @Test(arguments: 1...6) func importLosesNoWordsAtRandom(_ seed: UInt64) throws {
+        struct Dice: RandomNumberGenerator { var s: UInt64; mutating func next() -> UInt64 { s = s &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return s ^ (s >> 29) } }
+        var g = Dice(s: seed)
+        let signs = ["\n", "\n", "\n\n", " ", " ", "---\n", "\n---\n", "```", "~~~", "`", "#", "# ", "## ", "- ", "* ", "1. ", "> ", "![", "](", ")", "[", "]", "**", "*", "_", "\\", ": ", "title: ", "tags:\n", "  - ", "mood: ", "date: ", "dayone-moment://", "&nbsp;", "  \n", "\"", "[ ] "]
+        for round in 0..<1_500 {
+            var s = round % 3 == 0 ? "---\n" : "", n = 0
+            for _ in 0..<Int.random(in: 3...30, using: &g) { if Bool.random(using: &g) { n += 1; s += "wort\(n)x" } else { s += signs.randomElement(using: &g)! } }
+            let d = try JSONSerialization.data(withJSONObject: ["entries": [["creationDate": "2026-05-03T10:00:00Z", "text": s]]])
+            let a = words(try Import.markdown(s, file: URL(fileURLWithPath: "/nowhere/n.md"), made: .distantPast, journal: "x", zone: zone, now: 5)), b = words(try Import.dayOne(d, folder: URL(fileURLWithPath: "/nowhere"), journal: "x", now: 5, stop: { false }).0[0])
+            for k in 1..<(n + 1) {
+                #expect(a.contains("wort\(k)x"), "Markdown \(k) \(s.debugDescription)")
+                // An address of Day One itself is no word
+                if !s.contains("dayone-moment") { #expect(b.contains("wort\(k)x"), "Day One \(k) \(s.debugDescription)") }
+            }
+        }
+    }
     private func diary() -> (Export.Job, [ID: Data]) {
         var s = Shelf()
         s.journals = [.init("Home")]
