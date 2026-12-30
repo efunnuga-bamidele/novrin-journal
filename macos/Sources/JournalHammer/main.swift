@@ -5,6 +5,8 @@ import JournalCore
 // It prints a number only when that state is on the disk.
 // For the tests of the core, also the program that opens pictures
 if CommandLine.arguments.dropFirst().first == PictureHelper.word { PictureHelper.serve() }
+// `JournalHammer <empty folder> measure <entries> <photos>` fills a diary and says how long things take
+if CommandLine.arguments.count == 5, CommandLine.arguments[2] == "measure", let entries = Int(CommandLine.arguments[3]), let photos = Int(CommandLine.arguments[4]) { try measure(URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true), entries, photos); exit(0) }
 guard CommandLine.arguments.count == 2 else { exit(2) }
 let diary = Diary(home: URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true), rounds: 10_000)
 do {
